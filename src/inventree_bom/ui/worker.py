@@ -36,6 +36,7 @@ class Runner:
         self._closed = False
         self._lock = threading.Lock()
         self._running = 0
+        self._critical = 0
 
     @property
     def closed(self) -> bool:
@@ -48,17 +49,28 @@ class Runner:
         with self._lock:
             return self._running
 
+    @property
+    def critical_running(self) -> int:
+        """Number of running jobs that write to a server: the process must never be killed under them."""
+        with self._lock:
+            return self._critical
+
     def run(
         self,
         fn: Callable[[], Any],
         on_done: Callable[[Any], None] | None = None,
         on_error: Callable[[BaseException], None] | None = None,
+        critical: bool = False,
     ) -> None:
-        """Run ``fn()`` on a worker; deliver ``on_done(result)`` or ``on_error(exc)`` on the GUI thread."""
+        """Run ``fn()`` on a worker; deliver ``on_done(result)`` or ``on_error(exc)`` on the GUI thread.
+
+        ``critical`` marks a job that must be allowed to finish (an upload): see :attr:`critical_running`.
+        """
         if self._closed:
             return
         with self._lock:
             self._running += 1
+            self._critical += 1 if critical else 0
 
         def job() -> None:
             """Worker-thread body: run, then hand the outcome to the GUI thread."""
@@ -73,12 +85,14 @@ class Runner:
             finally:
                 with self._lock:
                     self._running -= 1
+                    self._critical -= 1 if critical else 0
 
         try:
             self._pool.submit(job)
         except RuntimeError:  # pool already shut down
             with self._lock:
                 self._running -= 1
+                self._critical -= 1 if critical else 0
 
     def post(self, fn: Callable[..., None], *args: Any) -> None:
         """Run ``fn(*args)`` on the GUI thread (callable from any thread; dropped once closed)."""

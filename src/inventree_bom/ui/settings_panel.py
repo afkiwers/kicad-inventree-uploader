@@ -59,6 +59,8 @@ class SettingsPanel(wx.Panel):
         self._on_saved = on_saved
         self._busy = False
         s = get_settings()
+        # Plain-http addresses the user has agreed to send the token to (remembered per address).
+        self._insecure_ok: set[str] = set(s.insecure_confirmed)
 
         outer = wx.BoxSizer(wx.VERTICAL)
         outer.AddSpacer(px(10))
@@ -108,8 +110,8 @@ class SettingsPanel(wx.Panel):
         col.Add(self.id_field, 0, wx.EXPAND)
         hint = wx.StaticText(
             self,
-            label="The footprint field that holds the InvenTree part. A number is taken as the InvenTree "
-            "part ID (pk), anything else as the IPN.",
+            label="The footprint field that holds the InvenTree part. A plain number without leading zeros "
+            "(42) is taken as the InvenTree part ID (pk); anything else (RES-10K, 0603) as the IPN.",
         )
         hint.SetForegroundColour(GREY)
         col.Add(hint, 0, wx.TOP, px(3))
@@ -300,6 +302,39 @@ class SettingsPanel(wx.Panel):
         if answer != wx.YES:
             self.tls.SetValue(True)
 
+    # -- plain http -------------------------------------------------------------------------------------
+
+    def _ask(self, message: str, title: str) -> bool:
+        """Yes / No question (default No); a method of its own so tests can answer it."""
+        return wx.MessageBox(message, title, wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING, self) == wx.YES
+
+    def confirm_insecure(self, url: str) -> bool:
+        """True when ``url`` is safe to send the token to or the user accepted the plain-http risk for it.
+
+        An ``http://`` address that is not on this computer sends the token unencrypted on every request. The
+        user is asked once per address; the answer is stored with the settings.
+        """
+        try:
+            insecure = st.is_insecure_url(url)
+            key = st.normalise_server_url(url)
+        except ValueError:
+            return True  # reported elsewhere as an invalid address
+        if not insecure or key in self._insecure_ok:
+            return True
+        if self._ask(
+            f"{key} uses plain http: the API token is sent unencrypted on every request and anybody on the "
+            "network path can read it.\n\nUse https:// if the server offers it. Send the token unencrypted "
+            "to this address anyway?",
+            "Token sent unencrypted",
+        ):
+            self._insecure_ok.add(key)
+            return True
+        return False
+
+    def set_locked(self, locked: bool) -> None:
+        """Disable the whole page while an upload runs (a settings change would swap the client under it)."""
+        self.Enable(not locked)
+
     # -- test connection --------------------------------------------------------------------------------
 
     def _on_test(self, _event: wx.CommandEvent) -> None:
@@ -310,6 +345,9 @@ class SettingsPanel(wx.Panel):
             url = st.normalise_server_url(url)
         except ValueError as exc:
             self._test_message(str(exc), RED)
+            return
+        if not self.confirm_insecure(url):
+            self._test_message("Not tested: the token would be sent unencrypted.", ORANGE)
             return
         self.test_btn.Disable()
         self._test_message("Connecting…", GREY)
@@ -365,6 +403,7 @@ class SettingsPanel(wx.Panel):
             validate_after_upload=self.validate.GetValue(),
             verify_tls=self.tls.GetValue(),
             timeout_s=float(self.timeout.GetValue()),
+            insecure_confirmed=sorted(self._insecure_ok),
         )
 
     def _save(self, allow_plaintext: bool) -> None:
@@ -379,6 +418,10 @@ class SettingsPanel(wx.Panel):
             except ValueError as exc:
                 self._save_message(str(exc), RED)
                 return
+            if not self.confirm_insecure(new.server_url):
+                self._save_message("Not saved: the address uses plain http and you declined.", ORANGE)
+                return
+            new = self.current_values()  # now includes the confirmation just given
         typed = self.token.GetValue().strip()
         self._busy = True
         self.save_btn.Disable()

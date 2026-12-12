@@ -7,6 +7,7 @@ from collections.abc import Callable
 from typing import Any
 
 import wx
+from wx.lib.wordwrap import wordwrap
 
 from ..models import PartInfo
 from .dpi import px
@@ -43,6 +44,8 @@ class WrappedText(wx.StaticText):
 
     def __init__(self, parent: wx.Window, label: str = "", **kw: Any) -> None:
         """Create the text; the full unwrapped text is kept in ``_full``."""
+        # No auto-resize: SetLabel must not resize the control (that fires EVT_SIZE and re-wraps without end).
+        kw["style"] = kw.get("style", 0) | wx.ST_NO_AUTORESIZE
         super().__init__(parent, label=label, **kw)
         self._full = label
         self._wrap_w = -1
@@ -60,29 +63,40 @@ class WrappedText(wx.StaticText):
         self._rewrap(event.GetSize().width)
 
     def _rewrap(self, width: int) -> None:
-        """Wrap the label to ``width`` pixels and tell the layout when the height changed."""
-        if width <= 20 or width == self._wrap_w:
-            if width <= 20:
-                self.SetLabel(self._full)
+        """Wrap the text to ``width`` pixels and make the control exactly as tall as its lines.
+
+        The wrapping is done here (``wx.lib.wordwrap``) and the height is set as minimum size, instead of
+        trusting the control's best size, which wx does not always recompute after ``Wrap``.
+        """
+        if width <= 20:
+            self.SetLabelText(self._full)
+            return
+        if width == self._wrap_w:
             return
         self._wrap_w = width
-        self.Freeze()
-        try:
-            self.SetLabel(self._full)
-            self.Wrap(width)
-        finally:
-            self.Thaw()
-        # Ask the parent to re-run its layout once (the height of a wrapped text is its best size).
-        self.InvalidateBestSize()
+        dc = wx.ClientDC(self)
+        dc.SetFont(self.GetFont())
+        wrapped = wordwrap(self._full, width, dc)
+        self.SetLabelText(wrapped)
+        height = (wrapped.count("\n") + 1) * dc.GetCharHeight()
+        self.SetMinSize((-1, height))
         wx.CallAfter(self._relayout)
 
     def _relayout(self) -> None:
-        """Lay the parent out again after the wrapped height changed (ignored when destroyed)."""
-        if self:
-            top = self.GetParent()
-            if top:
-                top.Layout()
-                top.Refresh()
+        """Lay every ancestor out again after the wrapped height changed (ignored when destroyed).
+
+        Inner to outer: each level must see the new height before the next one distributes the space.
+        """
+        if not self:
+            return
+        win = self.GetParent()
+        while win:
+            win.InvalidateBestSize()
+            win.Layout()
+            win.Refresh()
+            if win.IsTopLevel():
+                break
+            win = win.GetParent()
 
 
 class BannerPanel(wx.Panel):
@@ -121,7 +135,12 @@ class BannerPanel(wx.Panel):
         self._text.SetBackgroundColour(bg)
         self._text.SetForegroundColour(fg)
         self._text.set_text(text)
-        labels = {"retry": "Retry", "settings": "Open settings"}
+        labels = {
+            "retry": "Retry",
+            "settings": "Open settings",
+            "refresh": "Refresh from board",
+            "change": "Choose another assembly",
+        }
         self._buttons.Clear(delete_windows=True)
         for act in actions:
             btn = wx.Button(self, label=labels.get(act, act))
@@ -184,6 +203,10 @@ class PartSearchBox(wx.Panel):
         self._results: list[PartInfo] = []
         self._list_rows = list_rows
         self._last_query: str | None = None
+        # True from the first keystroke until the answer to the newest query arrives: the rows on screen
+        # belong to an older query then and must not be picked (Enter / click would take the wrong part).
+        self._stale = False
+        self._inflight = False
 
         self.search = wx.SearchCtrl(self, style=wx.TE_PROCESS_ENTER)
         self.search.SetDescriptiveText(placeholder)
@@ -237,6 +260,9 @@ class PartSearchBox(wx.Panel):
         """Clear the text and close the list."""
         self._generation += 1
         self._timer.Stop()
+        self._results = []
+        self._inflight = False
+        self._set_stale(False)
         self.search.ChangeValue("")
         self._close_list()
 
@@ -248,8 +274,20 @@ class PartSearchBox(wx.Panel):
     # -- typing and searching ---------------------------------------------------------------------------
 
     def _on_text(self, _event: wx.CommandEvent) -> None:
-        """Restart the debounce timer on every keystroke."""
+        """Restart the debounce timer on every keystroke; the rows shown belong to an older text now."""
+        self._set_stale(True)
         self._timer.StartOnce(SEARCH_DEBOUNCE_MS)
+
+    @property
+    def stale(self) -> bool:
+        """True while the visible results are not those of the text in the field."""
+        return self._stale
+
+    def _set_stale(self, stale: bool) -> None:
+        """Grey the result list out (and make it unclickable) while it does not match the typed text."""
+        self._stale = stale
+        if self:
+            self.list.Enable(not stale)
 
     def _on_focus(self, event: wx.FocusEvent) -> None:
         """Offer the first matches as soon as the field gets the focus with nothing typed."""
@@ -278,6 +316,8 @@ class PartSearchBox(wx.Panel):
         self._generation += 1
         gen = self._generation
         self._last_query = text
+        self._inflight = True
+        self._set_stale(True)
         self._show_status("Searching…")
         self._runner.run(
             lambda: fn(text),
@@ -289,6 +329,8 @@ class PartSearchBox(wx.Panel):
         """Show the answer unless a newer search has been started since."""
         if gen != self._generation or not self:
             return
+        self._inflight = False
+        self._set_stale(False)
         self._results = list(results)
         self.list.DeleteAllItems()
         if not results:
@@ -297,7 +339,9 @@ class PartSearchBox(wx.Panel):
             self._relayout()
             return
         for p in results:
-            idx = self.list.InsertItem(self.list.GetItemCount(), p.ipn or "—")
+            idx = self.list.InsertItem(
+                self.list.GetItemCount(), ("\U0001f512 " if p.locked else "") + (p.ipn or "—")
+            )
             self.list.SetItem(idx, 1, p.name)
             self.list.SetItem(idx, 2, p.revision)
             self.list.SetItem(idx, 3, truncate(p.description, 200))
@@ -317,6 +361,9 @@ class PartSearchBox(wx.Panel):
         """Show a failed search under the field (the banner is for the main flow)."""
         if gen != self._generation or not self:
             return
+        self._inflight = False
+        self._results = []
+        self._set_stale(False)
         self._hide_list()
         self._show_status(f"Search failed: {exc}", error=True)
         self._relayout()
@@ -365,12 +412,23 @@ class PartSearchBox(wx.Panel):
 
     def selected_part(self) -> PartInfo | None:
         """The highlighted result, if any."""
+        if self._stale:
+            return None
         idx = self.list.GetFirstSelected()
         return self._results[idx] if 0 <= idx < len(self._results) else None
 
     def _enter(self) -> None:
-        """Enter: pick the highlighted result, or search right away when there is none to pick yet."""
-        if self.list.IsShown() and self.selected_part() is not None and self._timer.IsRunning() is False:
+        """Enter: pick the highlighted result; search right away when the typed text has no answer yet.
+
+        While a search is running Enter does nothing: its answer is not in yet, and the rows on screen belong
+        to an older text.
+        """
+        if self._stale:
+            if self._inflight and not self._timer.IsRunning():
+                return
+            self._timer.Stop()
+            self.search_now(self.search.GetValue())
+        elif self.list.IsShown() and self.selected_part() is not None:
             self.pick_current()
         else:
             self._timer.Stop()
@@ -386,7 +444,7 @@ class PartSearchBox(wx.Panel):
         """A click on a result picks it."""
         event.Skip()
         idx, _flags = self.list.HitTest(event.GetPosition())
-        if idx >= 0 and idx < len(self._results):
+        if not self._stale and 0 <= idx < len(self._results):
             self.list.Select(idx)
             wx.CallAfter(self.pick_current)
 
@@ -401,7 +459,12 @@ class PartSearchBox(wx.Panel):
                 self._close_list()
                 return True
             return False
-        if code in (wx.WXK_DOWN, wx.WXK_UP) and self.list.IsShown() and self.list.GetItemCount():
+        if (
+            code in (wx.WXK_DOWN, wx.WXK_UP)
+            and self.list.IsShown()
+            and self.list.GetItemCount()
+            and not self._stale
+        ):
             cur = self.list.GetFirstSelected()
             nxt = min(max(cur + (1 if code == wx.WXK_DOWN else -1), 0), self.list.GetItemCount() - 1)
             self.list.Select(nxt)

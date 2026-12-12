@@ -13,12 +13,13 @@ from typing import Any
 import wx
 import wx.adv
 
+from .. import instance
 from .. import settings as st
 from ..bom_model import build_lines, field_names
 from ..diff import BomDiff, diff_bom
 from ..inventree_api import InvenTreeClient, NotFoundError
 from ..models import BoardPart, BomResult, PartInfo, ServerBomItem
-from ..sync import UploadReport, apply
+from ..sync import StaleBomError, TargetBlockedError, UploadReport, apply, recheck
 from . import viewmodel as vm
 from .dialogs import ConfirmOverwriteDialog, LinkDialog, ReportDialog
 from .dpi import px
@@ -50,6 +51,7 @@ class StartOptions:
     client_factory: Callable[..., Any] | None = None  # builds the API client (tests: a fake)
     parts: list[BoardPart] | None = None  # parts given directly (tests)
     autofocus: bool = True  # focus the assembly search when no target is chosen
+    use_lock: bool = True  # one window per board (a lock file in the settings folder)
 
 
 def load_parts_json(path: str) -> list[BoardPart]:
@@ -119,7 +121,8 @@ class BomListCtrl(wx.ListCtrl):
             width = min(width, px(cap))
             self.SetColumnWidth(col, width)
             used += width
-        free = self.GetClientSize().width - used
+        # Leave room for a vertical scrollbar (the rows may need one): no horizontal bar for a few pixels.
+        free = self.GetClientSize().width - used - wx.SystemSettings.GetMetric(wx.SYS_VSCROLL_X, self)
         self.SetColumnWidth(len(self._CAPS), max(free, px(200)))
 
 
@@ -160,6 +163,11 @@ class MainFrame(wx.Frame):
         self._cancel = threading.Event()
         self.last_report: UploadReport | None = None
         self.changing_target = False
+        self._force_close = False  # close without asking (after the cancelled upload has ended)
+        self.notice = ""  # a one-off message for the banner ("the BOM changed meanwhile")
+        self._close_when_done = False  # the user closed the window during an upload: cancel, then close
+        self._lock: instance.InstanceLock | None = None
+        self._lock_key = ""
 
         pos, size = self._initial_geometry()
         super().__init__(None, title=self._title(), pos=pos, size=size)
@@ -337,8 +345,12 @@ class MainFrame(wx.Frame):
         fn: Callable[[], Any],
         on_done: Callable[[Any], None],
         on_error: Callable[[BaseException], None] | None = None,
+        critical: bool = False,
     ) -> None:
-        """Run ``fn`` on a worker; keep the pending counter that :attr:`idle` reports."""
+        """Run ``fn`` on a worker; keep the pending counter that :attr:`idle` reports.
+
+        ``critical`` marks an upload: the process must wait for it instead of being killed at exit.
+        """
         self._pending += 1
 
         def done(res: Any) -> None:
@@ -351,7 +363,7 @@ class MainFrame(wx.Frame):
             self._pending -= 1
             (on_error or self._show_error)(exc)
 
-        self._runner.run(fn, done, failed)
+        self._runner.run(fn, done, failed, critical=critical)
 
     def _show_error(self, exc: BaseException) -> None:
         """Put an exception from a worker into the banner."""
@@ -367,9 +379,17 @@ class MainFrame(wx.Frame):
     def _on_unexpected(self, exc: BaseException) -> None:
         """A UI callback raised: show it instead of crashing."""
         self.loading = ""
+        was_uploading = self.uploading
         self.uploading = False
         self.error = vm.classify_error(exc)
         self._update_view()
+        if was_uploading and self._close_when_done:
+            self._finish_close()
+
+    @property
+    def block(self) -> vm.Block | None:
+        """Why the upload cannot run right now (board or target problem), or None."""
+        return vm.blocking_problem(self.result, self.target, self.diff)
 
     def _configured(self) -> bool:
         """True when a server address and a token are available."""
@@ -455,8 +475,11 @@ class MainFrame(wx.Frame):
 
     def reload(self) -> None:
         """Refresh from board: read KiCad again, resolve again, reload the target's BOM."""
+        if self.uploading:
+            return
         self._load_gen += 1
         self.error = None
+        self.notice = ""
         self._read_board()
 
     def _read_board(self) -> None:
@@ -490,8 +513,48 @@ class MainFrame(wx.Frame):
         elif not self.board_name:
             self.board_name = "untitled board"
         self.SetTitle(self._title())
+        if not self._take_lock():
+            return
         self.settings_page.set_field_names(field_names(parts))
         self._resolve_step()
+
+    def _take_lock(self) -> bool:
+        """One window per board: take the lock file, or tell the user and close if another window holds it."""
+        if not self.options.use_lock or (self._lock is not None and self._lock_key == self.board_key):
+            return True
+        if self._lock is not None:
+            self._lock.release()
+            self._lock = None
+        got = instance.acquire(self.board_key)
+        if isinstance(got, int):
+            text = (
+                f"InvenTree BOM Upload is already open for this board (process {got}). Use that window; two "
+                "windows for one board could overwrite each other's uploads."
+            )
+            self.loading = ""
+            self.error = vm.UiError("other", text)
+            self._update_view()
+            wx.CallAfter(self._tell_and_close, text)
+            return False
+        self._lock, self._lock_key = got, self.board_key
+        return True
+
+    def _notify(self, text: str) -> None:
+        """Show a message box (a method of its own so tests can capture it)."""
+        wx.MessageBox(text, "InvenTree BOM Upload", wx.OK | wx.ICON_INFORMATION, self)
+
+    def _tell_and_close(self, text: str) -> None:
+        """Tell the user why this second window closes, then close it."""
+        if self._closed or not self:
+            return
+        self._notify(text)
+        self.Close()
+
+    def _release_lock(self) -> None:
+        """Give the board's lock file back."""
+        if self._lock is not None:
+            self._lock.release()
+            self._lock = None
 
     def _board_keys(self) -> list[str]:
         """Distinct non-blank values of the ID field over every part on the board."""
@@ -568,6 +631,7 @@ class MainFrame(wx.Frame):
         self.target, self.server_bom = res
         self.loading = ""
         self.changing_target = False
+        self.notice = ""
         self._rebuild()
 
     def _maybe_focus_search(self) -> None:
@@ -584,6 +648,9 @@ class MainFrame(wx.Frame):
 
     def set_target(self, part: PartInfo) -> None:
         """The user chose an assembly: remember it for this board and load its BOM."""
+        if self.uploading:
+            return
+        self.notice = ""
         self.target = part
         self.server_bom, self.diff = None, None
         self.changing_target = False
@@ -611,6 +678,8 @@ class MainFrame(wx.Frame):
 
     def begin_change_target(self) -> None:
         """Show the search field again (the current assembly stays until a new one is picked)."""
+        if self.uploading:
+            return
         self.changing_target = True
         self._update_view()
         self.search_box.focus()
@@ -704,6 +773,10 @@ class MainFrame(wx.Frame):
             target_label=vm.short_name(self.target) if self.target else "",
             diff=self.diff,
             line_count=len(self.result.lines) if self.result else 0,
+            block=self.block,
+            notice=self.notice,
+            warnings=tuple(self.result.warnings) if self.result else (),
+            unmatched_parts=sum(u.quantity for u in self.result.unmatched) if self.result else 0,
         )
         if b is None:
             self.banner.clear()
@@ -763,13 +836,18 @@ class MainFrame(wx.Frame):
             text = (
                 "Select a row to see the details: all designators, warnings and what an upload would change."
             )
+            if self.result is not None and self.result.errors:
+                text += "\n\nThe upload is blocked until the board is fixed:\n"
+                text += "\n".join(f"✗ {e}" for e in self.result.errors)
+            elif self.result is not None and self.result.warnings:
+                text += "\n\nBoard warnings:\n" + "\n".join(f"⚠ {w}" for w in self.result.warnings)
         else:
             text = "\n".join(row.details)
         self.details.ChangeValue(text)
         linking = self.settings.link_unmatched_by_search and self._configured()
-        can_link = row is not None and row.kind is vm.RowKind.UNMATCHED and linking
+        can_link = row is not None and row.kind is vm.RowKind.UNMATCHED and linking and not self.uploading
         self.link_btn.Enable(can_link)
-        self.unlink_btn.Enable(row is not None and row.linked)
+        self.unlink_btn.Enable(row is not None and row.linked and not self.uploading)
         if not self.settings.link_unmatched_by_search:
             self.link_btn.SetToolTip(
                 "Turn on “Link unmatched parts by search” in Settings to pick a part by hand."
@@ -788,6 +866,7 @@ class MainFrame(wx.Frame):
             has_target=self.target is not None,
             diff=self.diff,
             has_error=self.error is not None,
+            blocked=self.block.text if self.block else "",
         )
         self.primary.SetLabel(state.label)
         self.primary.Enable(state.enabled)
@@ -796,6 +875,11 @@ class MainFrame(wx.Frame):
         self.gauge.Show(self.uploading)
         self.cancel_btn.Show(self.uploading)
         self.refresh_btn.Enable(not self.uploading)
+        # While an upload runs nothing may change the target, the board data or the client under it.
+        self.search_box.Enable(not self.uploading)
+        self.change_link.Enable(not self.uploading)
+        self.keep_link.Enable(not self.uploading)
+        self.settings_page.set_locked(self.uploading)
         self.csv_btn.Enable(bool(self.all_rows))
         if self.uploading:
             self.gauge.SetValue(int(self.progress.fraction * 100))
@@ -812,8 +896,10 @@ class MainFrame(wx.Frame):
         """Banner buttons."""
         if action == "settings":
             self.notebook.SetSelection(1)
-        elif action == "retry":
+        elif action in ("retry", "refresh"):
             self.reload()
+        elif action == "change":
+            self.begin_change_target()
 
     def _on_char_hook(self, event: wx.KeyEvent) -> None:
         """Arrow / Enter / Esc go to the assembly search while it has the focus."""
@@ -859,7 +945,12 @@ class MainFrame(wx.Frame):
     def link_selected(self) -> None:
         """Open the link dialog for the selected unmatched row (needs the setting on)."""
         row = self._selected_row()
-        if row is None or row.kind is not vm.RowKind.UNMATCHED or not self.settings.link_unmatched_by_search:
+        if (
+            self.uploading
+            or row is None
+            or row.kind is not vm.RowKind.UNMATCHED
+            or not self.settings.link_unmatched_by_search
+        ):
             return
         heading = f"{row.refs}: {row.ipn if row.ipn != chr(0x2014) else 'no InvenTree ID'}"
         detail = f"{row.note}. Board value: {row.value or '-'}, footprint: {row.footprint or '-'}."
@@ -874,7 +965,7 @@ class MainFrame(wx.Frame):
     def unlink_selected(self) -> None:
         """Take back a hand-made link: every link to that InvenTree part goes."""
         row = self._selected_row()
-        if row is None or not row.linked or row.part_pk is None:
+        if self.uploading or row is None or not row.linked or row.part_pk is None:
             return
         self.manual_links = {k: v for k, v in self.manual_links.items() if v.pk != row.part_pk}
         self._rebuild()
@@ -894,41 +985,67 @@ class MainFrame(wx.Frame):
 
     def on_primary(self) -> None:
         """Upload (empty server BOM) or confirm and overwrite."""
-        if self.diff is None or self.target is None or self.result is None or self.uploading:
+        if self.diff is None or self.target is None or self.result is None or self.uploading or self.block:
             return
         if self.diff.is_empty_server:
-            self._start_upload()
+            self._start_upload(False)
             return
         unmatched = sum(u.quantity for u in self.result.unmatched)
-        # Destructive and changing lines first: they are what the user must look at before confirming.
-        lines = [f"{vm.MINUS} {e.label}" for e in self.diff.removed]
-        for e in self.diff.changed:
-            old = f"{e.server.quantity:g}" if e.server else "?"
-            lines.append(f"~ {e.label}  {old} → {e.quantity:g}")
-        lines += [f"+ {e.label}  ×{e.quantity:g}" for e in self.diff.added]
+        s = self.settings
+        # Both outcomes of "don't remove or reduce existing lines" are worked out now, so the dialog can show
+        # either one without asking the server again.
+        keep_diff = diff_bom(
+            self.server_bom or [],
+            self.result.lines,
+            self.target.pk,
+            compress=s.compress_references,
+            keep_existing=True,
+        )
+        plans = {False: vm.confirm_plan(self.diff, unmatched), True: vm.confirm_plan(keep_diff, unmatched)}
+        warning, items = vm.confirm_warning(self.result, self.diff)
+        show_keep = self.diff.at_risk > 0
         dlg = ConfirmOverwriteDialog(
-            self, vm.short_name(self.target), vm.change_summary(self.diff, unmatched), lines
+            self,
+            vm.short_name(self.target),
+            plans,
+            warning,
+            items,
+            show_keep=show_keep,
+            keep_default=show_keep and bool(self.result.unmatched),
         )
         try:
             go = dlg.ShowModal() == wx.ID_OK
+            keep = bool(dlg.keep_existing)
         finally:
             dlg.Destroy()
         if go:
-            self._start_upload()
+            self._start_upload(keep)
 
-    def _start_upload(self) -> None:
-        """Write the diff on a worker; progress and Cancel keep the window alive."""
+    def _start_upload(self, keep_existing: bool) -> None:
+        """Write the diff on a worker; progress and Cancel keep the window alive.
+
+        The worker first fetches the assembly and its BOM again and compares them with what the user
+        confirmed: if somebody changed the BOM meanwhile nothing is written (see :func:`recheck`).
+        """
         client = self._ensure_client()
-        target, diff, result = self.target, self.diff, self.result
-        if client is None or target is None or diff is None:
+        target, result = self.target, self.result
+        if client is None or target is None or self.diff is None or result is None:
             return
+        s = self.settings
+        compress = s.compress_references
+        diff = (
+            diff_bom(self.server_bom or [], result.lines, target.pk, compress=compress, keep_existing=True)
+            if keep_existing
+            else self.diff
+        )
         self.uploading = True
+        self.notice = ""
         self._cancel.clear()
         total = max(len(diff.added) + len(diff.changed) + len(diff.removed), 1)
         self.progress = vm.UploadProgress(0, total, "Starting…")
         self.error = None
         self._update_view()
-        validate = self.settings.validate_after_upload
+        validate = s.validate_after_upload
         label = vm.short_name(target)
 
         def progress(done: int, total: int, text: str) -> None:
@@ -936,11 +1053,14 @@ class MainFrame(wx.Frame):
             self._runner.post(self._on_progress, done, total, text)
 
         def work() -> UploadReport:
-            """Worker: sync.apply with progress and cancel hooks."""
+            """Worker: re-check the server, then sync.apply with progress and cancel hooks."""
+            fresh = recheck(
+                client, target.pk, result.lines, diff, compress=compress, keep_existing=keep_existing
+            )
             return apply(
                 client,
                 target.pk,
-                diff,
+                fresh,
                 validate=validate,
                 progress=progress,
                 cancel=self._cancel.is_set,
@@ -948,7 +1068,7 @@ class MainFrame(wx.Frame):
                 target_label=label,
             )
 
-        self._job(work, self._upload_done, self._upload_failed)
+        self._job(work, self._upload_done, self._upload_failed, critical=True)
 
     def _on_progress(self, done: int, total: int, text: str) -> None:
         """GUI thread: update the gauge."""
@@ -965,13 +1085,28 @@ class MainFrame(wx.Frame):
         self.status_text.SetLabel("Cancelling after the current step…")
 
     def _upload_failed(self, exc: BaseException) -> None:
-        """The upload raised something that is not a per-line error."""
+        """The upload stopped before or outside the per-line errors: show why (nothing was written)."""
         self.uploading = False
-        self._show_error(exc)
+        if self._close_when_done:
+            self._finish_close()
+            return
+        if isinstance(exc, StaleBomError):
+            # Someone else edited the BOM: show the new state and its differences, write nothing.
+            self.target, self.server_bom = exc.part, exc.fresh_bom
+            self.notice = "The InvenTree BOM changed since it was loaded: review the new differences."
+            self._rebuild()
+        elif isinstance(exc, TargetBlockedError):
+            self.target = exc.part
+            self._rebuild()
+        else:
+            self._show_error(exc)
 
     def _upload_done(self, report: UploadReport) -> None:
         """Upload finished: show the report, then reload the server's BOM to show the new state."""
         self.uploading = False
+        if self._close_when_done:
+            self._finish_close()
+            return
         self.last_report = report
         self.cancel_btn.Enable()
         self._update_view()
@@ -1000,6 +1135,17 @@ class MainFrame(wx.Frame):
                 self._rebuild()
 
         self._job(fetch, done, lambda exc: self._load_failed(gen, exc))
+
+    def _finish_close(self) -> None:
+        """The upload cancelled for closing has ended: close the window now (nothing else is shown)."""
+        self._close_when_done = False
+        self._force_close = True
+        wx.CallAfter(self._close_now)
+
+    def _close_now(self) -> None:
+        """Close (deferred so the worker's callback has returned first)."""
+        if not self._closed and self:
+            self.Close()
 
     # -- settings ---------------------------------------------------------------------------------------
 
@@ -1033,10 +1179,21 @@ class MainFrame(wx.Frame):
     # -- closing ----------------------------------------------------------------------------------------
 
     def _on_close(self, event: wx.CloseEvent) -> None:
-        """Save the geometry, stop callbacks and close (also while an upload runs: it is cancelled)."""
-        if self.uploading:
-            self._cancel.set()
+        """Save the geometry, stop callbacks and close.
+
+        While an upload runs the window does not close at once: after a question the upload is cancelled (it
+        stops after the current step, never half-way through a request) and the window closes when the
+        worker is done, so no BOM line is left half written and nothing is shown in between.
+        """
+        if self.uploading and not self._force_close:
+            if event.CanVeto():
+                event.Veto()
+                if not self._close_when_done and self._confirm_close_during_upload():
+                    self._begin_cancel_and_close()
+                return
+            self._cancel.set()  # the session is ending: no time to wait for the step
         self._closed = True
+        self._release_lock()
         self._runner.close()
         try:
             if not self.IsIconized():
@@ -1050,9 +1207,30 @@ class MainFrame(wx.Frame):
             log.warning("could not save the window geometry", exc_info=True)
         event.Skip()
 
+    def _confirm_close_during_upload(self) -> bool:
+        """Ask whether to cancel the running upload and close (a method of its own so tests can answer)."""
+        return (
+            wx.MessageBox(
+                "An upload is running. Cancel it after the current step and close?",
+                "Upload running",
+                wx.YES_NO | wx.NO_DEFAULT | wx.ICON_QUESTION,
+                self,
+            )
+            == wx.YES
+        )
+
+    def _begin_cancel_and_close(self) -> None:
+        """Cancel the upload; the window closes by itself when the worker has finished."""
+        self._close_when_done = True
+        self._cancel.set()
+        self.cancel_btn.Disable()
+        self.progress = vm.UploadProgress(self.progress.done, self.progress.total, "Cancelling…", True)
+        self.status_text.SetLabel("Cancelling… the window closes when the current step is done.")
+
     def _on_destroy(self, event: wx.WindowDestroyEvent) -> None:
         """Make sure nothing is delivered to a destroyed frame (the event bubbles up from children)."""
         if event.GetEventObject() is self:
             self._closed = True
+            self._release_lock()
             self._runner.close()
         event.Skip()

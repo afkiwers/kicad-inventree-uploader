@@ -58,3 +58,15 @@ def test_callback_exception_goes_to_on_unexpected():
         fn(*a)
     assert len(seen) == 1 and isinstance(seen[0], ValueError)
     r.close()
+
+
+def test_critical_jobs_are_counted_until_they_finish():
+    gate = threading.Event()
+    r = Runner(call_after=lambda fn, *a: None)
+    r.run(lambda: gate.wait(5), critical=True)
+    r.run(lambda: gate.wait(5))
+    assert wait_for(lambda: r.running == 2)
+    assert r.critical_running == 1  # the exit code must wait for this one, not for the other
+    gate.set()
+    assert wait_for(lambda: r.running == 0 and r.critical_running == 0)
+    r.close()

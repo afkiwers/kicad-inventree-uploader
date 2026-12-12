@@ -13,9 +13,9 @@ import io
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
-from ..bom_model import compress_refs, plain_refs
+from ..bom_model import compress_refs, plain_refs, ref_set
 from ..diff import BomDiff, DiffEntry, DiffKind
-from ..inventree_api import AuthError, ConnectionFailed, InvenTreeError
+from ..inventree_api import AuthError, ConnectionFailed, InvalidServerURL, InvenTreeError, normalize_base_url
 from ..models import BoardPart, BomLine, BomResult, PartInfo, UnmatchedLine, natural_key
 from ..sync import csv_safe
 
@@ -147,15 +147,20 @@ def _line_row(line: BomLine, entry: DiffEntry | None, compress: bool) -> Display
     elif entry.kind is DiffKind.CHANGED and entry.server is not None:
         status = RowStatus.CHANGED
         if "quantity" in entry.changed_fields:
-            qty = f"{_qty_text(entry.server.quantity)} → {qty}"
+            qty = f"{_qty_text(entry.server.quantity)} → {_qty_text(entry.quantity)}"
             details.append(f"Quantity: {_qty_text(entry.server.quantity)} → {_qty_text(entry.quantity)}")
         if "reference" in entry.changed_fields:
             details.append(f"References on the server: {entry.server.reference or '(none)'}")
             details.append(f"References on the board:  {refs}")
+            details.append(f"Change: {ref_change_text(entry.server.reference, line.refs)}")
+        if entry.message:
+            details.append(f"Not reduced: {entry.message}.")
         details.append("Only the changed fields are written; the line's note and flags stay.")
     elif entry.kind is DiffKind.UNCHANGED:
         status = RowStatus.WARNING if line.warnings else RowStatus.SAME
-        details.append("Identical on the server.")
+        details.append(
+            "Identical on the server." if not entry.message else f"Nothing is written: {entry.message}."
+        )
     if note:
         details.append(f"Server note: {note}")
     for w in line.warnings:
@@ -236,7 +241,8 @@ def _removed_row(entry: DiffEntry) -> DisplayRow:
         footprint="",
         note=s.note or entry.message,
         details=(
-            f"On the server only: {entry.message or 'not on the board'}. Overwrite deletes this line.",
+            f"On the server only: {entry.message or 'not on the board'}. Overwrite deletes this line "
+            "(unless you choose to keep existing lines in the confirmation).",
             f"Part: {entry.label}",
             f"Server quantity {_qty_text(s.quantity)}, references: {refs or '(none)'}",
             f"Server note: {s.note}" if s.note else "No note on the line.",
@@ -350,9 +356,75 @@ def change_summary(diff: BomDiff, unmatched_parts: int) -> str:
         f"~{len(diff.changed)} changed",
         f"{MINUS}{len(diff.removed)} removed",
     ]
+    if diff.kept:
+        pieces.append(f"{len(diff.kept)} existing line{'s' if len(diff.kept) != 1 else ''} kept")
     if unmatched_parts:
         pieces.append(f"{unmatched_parts} unmatched skipped")
     return ", ".join(pieces) + "."
+
+
+def ref_change_text(server_refs: str, board_refs: Iterable[str]) -> str:
+    """Designators that come and go: ``+R5, −R2`` (empty when the sets are equal)."""
+    old, new = ref_set(server_refs), frozenset(board_refs)
+    added = sorted(new - old, key=natural_key)
+    gone = sorted(old - new, key=natural_key)
+    pieces = [f"+{r}" for r in added[:6]] + ([f"+{len(added) - 6} more"] if len(added) > 6 else [])
+    pieces += [f"{MINUS}{r}" for r in gone[:6]] + ([f"{MINUS}{len(gone) - 6} more"] if len(gone) > 6 else [])
+    return ", ".join(pieces)
+
+
+def confirm_lines(diff: BomDiff) -> list[str]:
+    """The lines of the confirmation list: what is deleted and changed first, then what is added.
+
+    A changed line says what changes: the quantity ``2 → 3`` when it differs and the designators that come and
+    go (``+R5, −R2``) when the set differs.
+    """
+    lines = [f"{MINUS} {e.label}  (was {e.server.quantity:g})" for e in diff.removed if e.server]
+    for e in diff.changed:
+        bits = []
+        if e.server is not None and "quantity" in e.changed_fields:
+            bits.append(f"qty {e.server.quantity:g} → {e.quantity:g}")
+        if e.server is not None and "reference" in e.changed_fields and e.board is not None:
+            target_refs = ref_set(e.reference) if e.reference else frozenset(e.board.refs)
+            bits.append(f"refs {ref_change_text(e.server.reference, target_refs)}")
+        lines.append(f"~ {e.label}  " + ";  ".join(bits))
+    lines += [f"+ {e.label}  ×{e.quantity:g}" for e in diff.added]
+    lines += [f"= kept: {k}" for k in diff.kept]
+    return lines
+
+
+@dataclass(frozen=True)
+class ConfirmPlan:
+    """What one choice in the confirmation (keep existing lines or not) would do."""
+
+    summary: str
+    lines: list[str]
+
+
+def confirm_plan(diff: BomDiff, unmatched_parts: int) -> ConfirmPlan:
+    """Counts sentence and list lines of the confirmation for ``diff``."""
+    return ConfirmPlan(change_summary(diff, unmatched_parts), confirm_lines(diff))
+
+
+def confirm_warning(result: BomResult | None, diff: BomDiff) -> tuple[str, list[str]]:
+    """Warning of the confirmation: unmatched board parts while lines would be removed or reduced.
+
+    Returns ``("", [])`` when there is nothing to warn about. The list names the unmatched board lines,
+    because server lines that look "removed" may belong to exactly those parts.
+    """
+    if result is None or not result.unmatched or not diff.at_risk:
+        return "", []
+    n_parts = sum(u.quantity for u in result.unmatched)
+    text = (
+        f"{n_parts} board part{'s are' if n_parts != 1 else ' is'} unmatched and skipped; "
+        f"{diff.at_risk} server line{'s' if diff.at_risk != 1 else ''} will be removed or reduced "
+        "\u2014 some may belong to those parts."
+    )
+    items = [
+        f"{', '.join(u.refs[:4])}{' …' if len(u.refs) > 4 else ''} ({u.key or u.value or '?'}): {u.reason}"
+        for u in result.unmatched
+    ]
+    return text, items
 
 
 @dataclass(frozen=True)
@@ -381,6 +453,42 @@ def classify_error(exc: BaseException) -> UiError:
 
 
 @dataclass(frozen=True)
+class Block:
+    """A reason the upload cannot happen; ``board`` problems are fixed in KiCad, the rest at the target."""
+
+    text: str
+    action: str  # banner action id: "refresh" | "change"
+    board: bool = False
+
+
+def blocking_problem(result: BomResult | None, target: PartInfo | None, diff: BomDiff | None) -> Block | None:
+    """The first thing that makes an upload wrong or impossible, or None.
+
+    Board problems come first (a designator on two footprints makes every quantity wrong), then the target
+    (locked, inactive, not an assembly), then lines that cannot be written (a part inside its own BOM).
+    """
+    if result is not None and result.errors:
+        more = f" (and {len(result.errors) - 1} more)" if len(result.errors) > 1 else ""
+        return Block(result.errors[0] + more, "refresh", board=True)
+    if target is not None and target.blocked_reason:
+        reason = target.blocked_reason
+        text = {
+            "locked": f"{short_name(target)} is locked in InvenTree, so its BOM cannot be changed. Unlock it "
+            "there or choose another assembly.",
+            "inactive": f"{short_name(target)} is inactive in InvenTree. Activate it there or choose "
+            "another assembly.",
+            "not an assembly": f"{short_name(target)} is not an assembly in InvenTree, so it cannot have "
+            "a BOM.",
+        }[reason]
+        return Block(text, "change")
+    if diff is not None and diff.errors:
+        e = diff.errors[0]
+        more = f" (and {len(diff.errors) - 1} more)" if len(diff.errors) > 1 else ""
+        return Block(f"{e.label}: {e.message}{more}. Fix the InvenTree ID of that board part.", "refresh")
+    return None
+
+
+@dataclass(frozen=True)
 class Banner:
     """What the status banner shows; ``actions`` are ids handled by the frame (``retry`` / ``settings``)."""
 
@@ -397,8 +505,17 @@ def banner_for(
     target_label: str,
     diff: BomDiff | None,
     line_count: int,
+    block: Block | None = None,
+    notice: str = "",
+    warnings: tuple[str, ...] = (),
+    unmatched_parts: int = 0,
 ) -> Banner | None:
-    """Decide the banner: errors first, then set-up hints, then what the existing BOM means."""
+    """Decide the banner: errors first, then set-up hints, then what the existing BOM means.
+
+    ``block`` is a reason the upload cannot happen (see :func:`blocking_problem`), ``notice`` a one-off
+    message
+    such as "the BOM changed meanwhile", ``warnings`` the board's non-blocking warnings.
+    """
     if error is not None:
         if error.kind == "auth":
             return Banner("error", error.message, ("settings", "retry"))
@@ -413,23 +530,39 @@ def banner_for(
         )
     if loading:
         return Banner("info", loading)
+    if block is not None and block.board:
+        return Banner("error", block.text, (block.action,))
     if not target_label:
         return Banner("info", "Search for the InvenTree assembly that should receive this BOM.")
+    if block is not None:
+        return Banner("error", block.text, (block.action,))
     if diff is None:
         return None
+    # One-off notice and the board's other warnings go in front of / behind the normal sentence.
+    tail = (" ⚠ " + "; ".join(warnings) + ".") if warnings else ""
+    lead = f"{notice} " if notice else ""
     if diff.is_empty_server:
         text = f"{target_label} has no BOM yet. Upload BOM adds {line_count} lines."
         if diff.errors:
             text += f" {len(diff.errors)} line(s) cannot be uploaded (see the table)."
-        return Banner("info", text)
+        return Banner("warn" if notice else "info", lead + text + tail)
     n = diff.server_line_count
     if not diff.has_changes:
-        return Banner("ok", "The InvenTree BOM already matches the board.")
-    return Banner(
-        "warn",
+        return Banner(
+            "warn" if notice else "ok", lead + "The InvenTree BOM already matches the board." + tail
+        )
+    text = (
         f"{target_label} already has a BOM with {n} line{'s' if n != 1 else ''}. The differences are shown "
-        "below; Overwrite makes the InvenTree BOM match the board (unchanged lines keep their notes).",
+        "below; Overwrite makes the InvenTree BOM match the board (unchanged lines keep their notes)."
     )
+    if unmatched_parts and diff.at_risk:
+        text += (
+            f" {unmatched_parts} board part{'s are' if unmatched_parts != 1 else ' is'} unmatched and "
+            "skipped, "
+            f"so {diff.at_risk} server line{'s' if diff.at_risk != 1 else ''} would be removed or reduced: "
+            "the confirmation lets you keep existing lines."
+        )
+    return Banner("warn", lead + text + tail)
 
 
 @dataclass(frozen=True)
@@ -450,14 +583,17 @@ def primary_button(
     has_target: bool,
     diff: BomDiff | None,
     has_error: bool,
+    blocked: str = "",
 ) -> ButtonState:
-    """Label, enabled state and tooltip of the Upload / Overwrite button."""
+    """Label, enabled state and tooltip of the Upload / Overwrite button (``blocked``: why it is off)."""
     if uploading:
         return ButtonState("Uploading…", False, "An upload is running.")
     if busy:
         return ButtonState("Upload BOM", False, "Please wait until the data has been loaded.")
     if has_error:
         return ButtonState("Upload BOM", False, "Fix the problem shown above first (Retry or Settings).")
+    if blocked:
+        return ButtonState("Upload BOM", False, blocked)
     if not has_result:
         return ButtonState("Upload BOM", False, "The board has not been read yet.")
     if not has_target:
@@ -500,8 +636,16 @@ def short_name(part: PartInfo) -> str:
 
 
 def part_web_url(server_url: str, pk: int) -> str:
-    """Address of a part's page in InvenTree's web UI (1.x: ``/web/part/<pk>/``)."""
-    return f"{server_url.rstrip('/')}/web/part/{int(pk)}/"
+    """Address of a part's page in InvenTree's web UI (1.x: ``/web/part/<pk>/``).
+
+    Built from the client's normalised base address, so an address typed with a trailing ``/api`` or slash
+    still leads to the web interface.
+    """
+    try:
+        base = normalize_base_url(server_url)
+    except InvalidServerURL:
+        base = server_url.rstrip("/")
+    return f"{base}/web/part/{int(pk)}/"
 
 
 def rows_to_csv(rows: list[DisplayRow]) -> str:

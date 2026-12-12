@@ -8,6 +8,7 @@ import wx
 
 from ..models import PartInfo
 from ..sync import StepStatus, UploadReport
+from . import viewmodel as vm
 from .dpi import px
 from .widgets import PartSearchBox, WrappedText, stretch_last_column
 from .worker import Runner
@@ -95,23 +96,62 @@ class LinkDialog(wx.Dialog):
 
 
 class ConfirmOverwriteDialog(wx.Dialog):
-    """Summarise what Overwrite will do and ask for confirmation."""
+    """Summarise what Overwrite will do and ask for confirmation.
 
-    def __init__(self, parent: wx.Window, target: str, summary: str, detail_lines: list[str]) -> None:
-        """Build the dialog; ``summary`` is the counts sentence, ``detail_lines`` the affected parts."""
+    ``plans`` holds the wording and list for both choices of the checkbox "Don't remove or reduce existing
+    lines": key ``False`` is the board-is-the-truth overwrite, key ``True`` the add-and-update-only variant.
+    ``warning`` (with ``warning_lines``) is shown in a highlighted box above the summary.
+    """
+
+    def __init__(
+        self,
+        parent: wx.Window,
+        target: str,
+        plans: dict[bool, vm.ConfirmPlan],
+        warning: str = "",
+        warning_lines: list[str] | None = None,
+        show_keep: bool = False,
+        keep_default: bool = False,
+    ) -> None:
+        """Build the dialog; the checkbox exists only when ``show_keep`` (lines would be removed)."""
         super().__init__(parent, title="Overwrite BOM?", style=wx.DEFAULT_DIALOG_STYLE)
+        self._plans = plans
+        width = px(540)
         sizer = wx.BoxSizer(wx.VERTICAL)
         head = wx.StaticText(self, label=f"Overwrite the BOM of {target}?")
         font = head.GetFont().Bold()
         font.SetPointSize(font.GetPointSize() + 1)
         head.SetFont(font)
         sizer.Add(head, 0, wx.ALL, px(14))
-        body = wx.StaticText(self, label=f"{summary} Unchanged lines and their notes stay.")
-        body.Wrap(px(480))
-        sizer.Add(body, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM | wx.EXPAND, px(14))
-        if detail_lines:
-            box = wx.ListBox(self, choices=detail_lines, size=(px(480), px(130)))
+        if warning:
+            box = wx.Panel(self)
+            box.SetBackgroundColour(wx.Colour("#FFF1BD"))
+            inner = wx.BoxSizer(wx.VERTICAL)
+            text = wx.StaticText(box, label="\u26a0 " + warning)
+            text.SetForegroundColour(wx.Colour("#4D3B00"))
+            text.SetFont(text.GetFont().Bold())
+            text.Wrap(width - px(24))
+            inner.Add(text, 0, wx.ALL, px(8))
+            shown = list(warning_lines or [])
+            more = len(shown) - 6
+            lines = [f"\u2022 {x}" for x in shown[:6]] + ([f"\u2022 ... and {more} more"] if more > 0 else [])
+            if lines:
+                items = wx.StaticText(box, label="\n".join(lines))
+                items.SetForegroundColour(wx.Colour("#4D3B00"))
+                items.Wrap(width - px(24))
+                inner.Add(items, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, px(8))
+            box.SetSizer(inner)
             sizer.Add(box, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM | wx.EXPAND, px(14))
+        self.body = wx.StaticText(self, label="")
+        sizer.Add(self.body, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM | wx.EXPAND, px(14))
+        self.box = wx.ListBox(self, size=(width, px(130)))
+        sizer.Add(self.box, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM | wx.EXPAND, px(14))
+        self.keep: wx.CheckBox | None = None
+        if show_keep:
+            self.keep = wx.CheckBox(self, label="Don't remove or reduce existing lines (add and update only)")
+            self.keep.SetValue(keep_default)
+            self.keep.Bind(wx.EVT_CHECKBOX, lambda _e: self._show_plan())
+            sizer.Add(self.keep, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, px(14))
         btns = wx.BoxSizer(wx.HORIZONTAL)
         btns.AddStretchSpacer()
         cancel = wx.Button(self, wx.ID_CANCEL, "Cancel")
@@ -121,8 +161,25 @@ class ConfirmOverwriteDialog(wx.Dialog):
         btns.Add(ok, 0)
         sizer.Add(btns, 0, wx.ALL | wx.EXPAND, px(14))
         cancel.SetDefault()
+        self._width = width
+        self._show_plan()
         self.SetSizerAndFit(sizer)
         self.CentreOnParent()
+
+    @property
+    def keep_existing(self) -> bool:
+        """True when the user chose to add and update only."""
+        return bool(self.keep is not None and self.keep.GetValue())
+
+    def _show_plan(self) -> None:
+        """Fill the sentence and the list for the current state of the checkbox."""
+        plan = self._plans[self.keep_existing]
+        self.body.SetLabel(f"{plan.summary} Unchanged lines and their notes stay.")
+        self.body.Wrap(self._width)
+        self.box.Set(plan.lines)
+        if self.GetSizer() is not None:
+            self.Layout()
+            self.Fit()
 
 
 class ReportDialog(wx.Dialog):
@@ -161,6 +218,8 @@ class ReportDialog(wx.Dialog):
         summary = report.summary()
         if report.skipped:
             summary += f", {len(report.skipped)} not uploaded"
+        if report.kept:
+            summary += f", {len(report.kept)} existing kept"
         sizer.Add(wx.StaticText(self, label=summary), 0, wx.LEFT | wx.RIGHT, px(12))
         if report.validated is not None:
             text = (
@@ -194,6 +253,14 @@ class ReportDialog(wx.Dialog):
                 self.list.SetItemTextColour(idx, wx.Colour(120, 120, 120))
         # Groups after the uploaded lines, each under a heading row; a skipped entry reads
         # "refs (id): reason", so the board part goes into the Part column and the reason into Message.
+        if report.kept:
+            self._heading_row(f"Kept on the server, not removed or reduced ({len(report.kept)})")
+            for text in report.kept:
+                what, _sep, why = text.partition(": ")
+                idx = self.list.InsertItem(self.list.GetItemCount(), "kept")
+                self.list.SetItem(idx, 2, what)
+                self.list.SetItem(idx, 5, why)
+                self.list.SetItemTextColour(idx, wx.Colour(96, 96, 96))
         if report.unchanged:
             self._heading_row(f"Unchanged ({len(report.unchanged)})")
             for text in report.unchanged:

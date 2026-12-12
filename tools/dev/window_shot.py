@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import json
 import os
 import shutil
 import sys
@@ -55,6 +56,9 @@ ALL_STATES = [
     "report",
     "connect",
     "error",
+    "blocked",
+    "locked",
+    "stale",
 ]
 
 
@@ -200,7 +204,13 @@ class Session:
         self.tmp = ""
 
     def open(
-        self, *, configured: bool = True, token: str | None = None, target: int | None = None, **flags
+        self,
+        *,
+        configured: bool = True,
+        token: str | None = None,
+        target: int | None = None,
+        parts: list[dict] | None = None,
+        **flags,
     ) -> MainFrame:
         """Create fresh settings (and keyring), then the window, and wait until it has loaded."""
         self.tmp = tempfile.mkdtemp(prefix="invbom-shot-")
@@ -218,7 +228,11 @@ class Session:
             s.set_last_target(BOARD, target)
         if configured:
             st.set_token(self.url, token or self.token)
-        self.frame = MainFrame(StartOptions(parts_json=str(FIXTURE), board_name=BOARD), s)
+        source = FIXTURE
+        if parts is not None:  # a changed copy of the demo board (written into the temporary folder)
+            source = Path(self.tmp) / "parts.json"
+            source.write_text(json.dumps(parts), encoding="utf-8")
+        self.frame = MainFrame(StartOptions(parts_json=str(source), board_name=BOARD), s)
         self.frame.Show()
         self.frame.start()
         pump(until=lambda: self.frame.idle and not self.frame.loading)
@@ -355,13 +369,97 @@ def state_confirm(s: Session) -> None:
     f = s.open(target=22)
 
     def act(dlg: dialogs.ConfirmOverwriteDialog) -> None:
-        """Capture the dialog, then Cancel."""
+        """Capture the dialog as it opens (keep existing lines ticked), then with it unticked; Cancel."""
         capture(dlg, s.out / "confirm.png")
+        if dlg.keep is not None:
+            dlg.keep.SetValue(False)
+            dlg._show_plan()
+            capture(dlg, s.out / "confirm-overwrite.png")
         dlg.EndModal(wx.ID_CANCEL)
 
     after_dialog(dialogs.ConfirmOverwriteDialog, act)
     f.on_primary()
     pump(0.3)
+
+
+def make_scratch(client: InvenTreeClient, label: str, **extra) -> tuple[int, str]:
+    """Create a scratch assembly on the dev server (the caller deletes it with :func:`drop_scratch`)."""
+    ipn = f"TEST-{label}-{uuid.uuid4().hex[:8]}"
+    category = client._request("GET", "/api/part/22/")["category"]
+    pk = client._request(
+        "POST",
+        "/api/part/",
+        json={
+            "name": f"Scratch assembly {label} (screenshot test)",
+            "IPN": ipn,
+            "description": "created by window_shot, deleted afterwards",
+            "category": category,
+            "assembly": True,
+            "component": False,
+            "active": True,
+            **extra,
+        },
+    )["pk"]
+    return pk, ipn
+
+
+def drop_scratch(client: InvenTreeClient, pk: int) -> None:
+    """Remove a scratch assembly (unlock, empty its BOM, deactivate, delete)."""
+    client._request("PATCH", f"/api/part/{pk}/", json={"locked": False})
+    for item in client.get_bom(pk):
+        client.delete_bom_item(item.pk)
+    client._request("PATCH", f"/api/part/{pk}/", json={"active": False})
+    client._request("DELETE", f"/api/part/{pk}/")
+    print("scratch assembly removed")
+
+
+def state_blocked(s: Session) -> None:
+    """Two footprints with one designator: red banner, Upload disabled (the user must fix KiCad first)."""
+    parts = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    twin = dict(next(p for p in parts if p["ref"] == "C2"))
+    parts.append(twin)
+    f = s.open(target=24, parts=parts)
+    s.shot("blocked")
+    assert not f.primary.IsEnabled(), "the upload must be blocked"
+
+
+def state_locked(s: Session) -> None:
+    """A locked assembly: the search shows the lock, choosing it gives a red banner and no upload."""
+    client = InvenTreeClient(s.url, s.token)
+    pk, ipn = make_scratch(client, "LOCKED")
+    try:
+        client._request("PATCH", f"/api/part/{pk}/", json={"locked": True})
+        f = s.open()
+        f.search_box.search.SetValue(ipn)
+        pump(until=lambda: f.search_box.list.IsShown() and f.search_box.list.GetItemCount() > 0)
+        pump(0.5)
+        s.shot("locked-search")
+        f.search_box.list.Select(0)
+        f.search_box.pick_current()
+        pump(until=lambda: f.idle and f.target is not None and not f.loading)
+        pump(0.6)
+        s.shot("locked")
+        assert not f.primary.IsEnabled()
+    finally:
+        s.close()
+        drop_scratch(client, pk)
+
+
+def state_stale(s: Session) -> None:
+    """Somebody adds a BOM line after the window loaded the empty BOM: the upload stops, nothing is sent."""
+    client = InvenTreeClient(s.url, s.token)
+    pk, _ipn = make_scratch(client, "STALE")
+    try:
+        f = s.open(target=pk, link_unmatched_by_search=False)
+        client.create_bom_item(pk, 1, 3, "X1")  # the "other user"
+        f.on_primary()
+        pump(until=lambda: f.idle and bool(f.notice))
+        pump(0.6)
+        s.shot("stale")
+        assert not any(i.reference != "X1" for i in client.get_bom(pk)), "nothing may be written"
+    finally:
+        s.close()
+        drop_scratch(client, pk)
 
 
 def state_report(s: Session) -> None:
@@ -437,6 +535,9 @@ STATES = {
     "report": state_report,
     "connect": state_connect,
     "error": state_error,
+    "blocked": state_blocked,
+    "locked": state_locked,
+    "stale": state_stale,
 }
 
 

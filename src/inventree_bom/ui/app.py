@@ -80,10 +80,13 @@ def plugin_main(argv: list[str]) -> int:
     log.info("window opened")
     app.MainLoop()
     log.info("window closed")
-    pending = frame._runner.running
+    runner = frame._runner
+    pending, writing = runner.running, runner.critical_running
     del app
-    if pending:
-        # A request is still running on a worker thread (non-daemon): do not wait for it to time out.
+    if pending and not writing:
+        # A read-only request (search, lookup) is still running on a worker thread (non-daemon): do not wait
+        # for it to time out. Never do this while an upload runs: killing it half-way would leave a
+        # half-written BOM, so Python waits for that worker to finish its step instead.
         logging.shutdown()
         os._exit(0)
     return 0

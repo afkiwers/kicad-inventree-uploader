@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kicad-inventree-bom"
+version = "0.1.0"
+description = "KiCad 10 plugin that uploads a board's BOM to an InvenTree server"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Andre Iwers" }]
+dependencies = ["requests>=2.31", "keyring>=24"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.5", "Pillow>=10", "wxPython>=4.2.2"]
+plugin = ["kicad-python>=0.8.0"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["server: needs the dev InvenTree server (dev/docker-compose.yml, seeded by dev/seed.py)"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+src = ["src", "tests", "tools", "dev", "plugin"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "D"]
+ignore = ["D203", "D213", "D105", "D107"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["D"]

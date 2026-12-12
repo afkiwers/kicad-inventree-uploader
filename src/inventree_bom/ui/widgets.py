@@ -1,0 +1,383 @@
+"""Reusable wx widgets: wrapping text, the coloured status banner and the search-as-you-type part picker."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from typing import Any
+
+import wx
+
+from ..models import PartInfo
+from .dpi import px
+from .worker import Runner
+
+log = logging.getLogger("inventree_bom.ui")
+
+# Banner colours: (background, border, text). Light tints with dark text so they read on any system theme.
+BANNER_COLOURS = {
+    "info": ("#E6F0FA", "#9CC3E8", "#14395E"),
+    "warn": ("#FFF4CE", "#E5C25C", "#4D3B00"),
+    "error": ("#FDE7E9", "#E8909A", "#6B0F1A"),
+    "ok": ("#E3F5E1", "#8CCB88", "#14471A"),
+}
+SEARCH_DEBOUNCE_MS = 250
+
+
+def truncate(text: str, n: int) -> str:
+    """Shorten ``text`` to ``n`` characters with an ellipsis."""
+    text = " ".join((text or "").split())
+    return text if len(text) <= n else text[: n - 1].rstrip() + "…"
+
+
+class WrappedText(wx.StaticText):
+    """A static text that re-wraps itself to its width (wx wraps only once, at the width it is told)."""
+
+    def __init__(self, parent: wx.Window, label: str = "", **kw: Any) -> None:
+        """Create the text; the full unwrapped text is kept in ``_full``."""
+        super().__init__(parent, label=label, **kw)
+        self._full = label
+        self._wrap_w = -1
+        self.Bind(wx.EVT_SIZE, self._on_size)
+
+    def set_text(self, text: str) -> None:
+        """Replace the text and wrap it to the current width."""
+        self._full = text
+        self._wrap_w = -1
+        self._rewrap(self.GetSize().width)
+
+    def _on_size(self, event: wx.SizeEvent) -> None:
+        """Re-wrap when the width changed."""
+        event.Skip()
+        self._rewrap(event.GetSize().width)
+
+    def _rewrap(self, width: int) -> None:
+        """Wrap the label to ``width`` pixels and tell the layout when the height changed."""
+        if width <= 20 or width == self._wrap_w:
+            if width <= 20:
+                self.SetLabel(self._full)
+            return
+        self._wrap_w = width
+        self.Freeze()
+        try:
+            self.SetLabel(self._full)
+            self.Wrap(width)
+        finally:
+            self.Thaw()
+        # Ask the parent to re-run its layout once (the height of a wrapped text is its best size).
+        self.InvalidateBestSize()
+        wx.CallAfter(self._relayout)
+
+    def _relayout(self) -> None:
+        """Lay the parent out again after the wrapped height changed (ignored when destroyed)."""
+        if self:
+            top = self.GetParent()
+            if top:
+                top.Layout()
+                top.Refresh()
+
+
+class BannerPanel(wx.Panel):
+    """Coloured strip with a message and optional action buttons; hidden while there is nothing to say."""
+
+    def __init__(self, parent: wx.Window, on_action: Callable[[str], None]) -> None:
+        """Build the strip; ``on_action(id)`` is called when a button is pressed."""
+        super().__init__(parent)
+        self.SetBackgroundStyle(wx.BG_STYLE_PAINT)  # required by wx.AutoBufferedPaintDC
+        self._on_action = on_action
+        self._kind = "info"
+        self._sizer = wx.BoxSizer(wx.HORIZONTAL)
+        self._text = WrappedText(self, "")
+        self._sizer.Add(self._text, 1, wx.ALL | wx.ALIGN_CENTER_VERTICAL, px(10))
+        self._buttons = wx.BoxSizer(wx.HORIZONTAL)
+        self._sizer.Add(self._buttons, 0, wx.RIGHT | wx.ALIGN_CENTER_VERTICAL, px(8))
+        self.SetSizer(self._sizer)
+        self.Bind(wx.EVT_PAINT, self._on_paint)
+        self.Hide()
+
+    @property
+    def text(self) -> str:
+        """The message currently shown."""
+        return self._text._full
+
+    @property
+    def kind(self) -> str:
+        """The current kind (``info`` / ``warn`` / ``error`` / ``ok``)."""
+        return self._kind
+
+    def show_banner(self, kind: str, text: str, actions: tuple[str, ...] = ()) -> None:
+        """Show ``text`` in the colours of ``kind`` with one button per action id."""
+        bg, _border, fg = BANNER_COLOURS[kind]
+        self._kind = kind
+        self.SetBackgroundColour(bg)
+        self._text.SetBackgroundColour(bg)
+        self._text.SetForegroundColour(fg)
+        self._text.set_text(text)
+        labels = {"retry": "Retry", "settings": "Open settings"}
+        self._buttons.Clear(delete_windows=True)
+        for act in actions:
+            btn = wx.Button(self, label=labels.get(act, act))
+            btn.Bind(wx.EVT_BUTTON, lambda _e, a=act: self._on_action(a))
+            self._buttons.Add(btn, 0, wx.LEFT, px(6))
+        self.Show()
+        self.GetParent().Layout()
+        self.Refresh()
+
+    def clear(self) -> None:
+        """Hide the banner."""
+        if self.IsShown():
+            self._text._full = ""
+            self.Hide()
+            self.GetParent().Layout()
+
+    def _on_paint(self, _event: wx.PaintEvent) -> None:
+        """Draw the background and a 1 px border in the kind's colour."""
+        dc = wx.AutoBufferedPaintDC(self)
+        bg, border, _fg = BANNER_COLOURS[self._kind]
+        w, h = self.GetClientSize()
+        dc.SetBackground(wx.Brush(bg))
+        dc.Clear()
+        dc.SetPen(wx.Pen(border))
+        dc.SetBrush(wx.TRANSPARENT_BRUSH)
+        dc.DrawRectangle(0, 0, w, h)
+
+
+class PartSearchBox(wx.Panel):
+    """Search-as-you-type picker for InvenTree parts.
+
+    A search field with a result list right under it. Typing starts a search after a 250 ms pause on a worker
+    thread; answers of older searches are dropped (generation counter). Up / Down move in the list, Enter
+    picks,
+    Esc closes the list, a click picks. ``search_fn(text)`` runs on the worker; ``get_search_fn`` is called on
+    the GUI thread right before so it can capture the current client. ``on_pick(part)`` receives the choice.
+    """
+
+    def __init__(
+        self,
+        parent: wx.Window,
+        runner: Runner,
+        get_search_fn: Callable[[], Callable[[str], list[PartInfo]] | None],
+        on_pick: Callable[[PartInfo], None],
+        placeholder: str,
+        list_rows: int = 6,
+        show_empty_search: bool = True,
+        what: str = "parts",
+    ) -> None:
+        """Build the field and the (initially hidden) list."""
+        super().__init__(parent)
+        self._runner = runner
+        self._get_search_fn = get_search_fn
+        self._on_pick = on_pick
+        self._what = what
+        self._show_empty = show_empty_search
+        self._generation = 0
+        self._results: list[PartInfo] = []
+        self._list_rows = list_rows
+        self._last_query: str | None = None
+
+        self.search = wx.SearchCtrl(self, style=wx.TE_PROCESS_ENTER)
+        self.search.SetDescriptiveText(placeholder)
+        self.search.ShowCancelButton(True)
+        self.status = wx.StaticText(self, label="")
+        self.status.SetForegroundColour(wx.Colour(96, 96, 96))
+        self.list = wx.ListCtrl(self, style=wx.LC_REPORT | wx.LC_SINGLE_SEL | wx.BORDER_SIMPLE)
+        for i, (title, w) in enumerate(
+            (("IPN", px(150)), ("Name", px(230)), ("Rev", px(50)), ("Description", px(380)))
+        ):
+            self.list.InsertColumn(i, title, width=w)
+        self._row_h = max(self.list.GetCharHeight() + px(8), px(20))
+        self.list.SetMinSize((-1, self._row_h * list_rows + px(28)))
+
+        sizer = wx.BoxSizer(wx.VERTICAL)
+        sizer.Add(self.search, 0, wx.EXPAND)
+        sizer.Add(self.status, 0, wx.TOP | wx.LEFT, px(4))
+        sizer.Add(self.list, 0, wx.EXPAND | wx.TOP, px(2))
+        self.SetSizer(sizer)
+        self.list.Hide()
+        self.status.Hide()
+
+        self._timer = wx.Timer(self)
+        self.Bind(wx.EVT_TIMER, self._on_timer, self._timer)
+        self.Bind(wx.EVT_WINDOW_DESTROY, self._on_destroy)
+        self.search.Bind(wx.EVT_TEXT, self._on_text)
+        self.search.Bind(wx.EVT_TEXT_ENTER, lambda _e: self._enter())
+        self.search.Bind(wx.EVT_SEARCH_CANCEL, self._on_cancel)
+        self.search.Bind(wx.EVT_SET_FOCUS, self._on_focus)
+        self.list.Bind(wx.EVT_LEFT_UP, self._on_list_click)
+        self.list.Bind(wx.EVT_LIST_ITEM_ACTIVATED, lambda _e: self.pick_current())
+
+    # -- lifecycle --------------------------------------------------------------------------------------
+
+    def _on_destroy(self, event: wx.WindowDestroyEvent) -> None:
+        """Stop the debounce timer when this panel is destroyed (the event also bubbles up from children)."""
+        if event.GetEventObject() is self:
+            self._timer.Stop()
+            self._generation += 1
+        event.Skip()
+
+    def focus(self) -> None:
+        """Put the keyboard cursor into the search field."""
+        self.search.SetFocus()
+
+    def reset(self) -> None:
+        """Clear the text and close the list."""
+        self._generation += 1
+        self._timer.Stop()
+        self.search.ChangeValue("")
+        self._close_list()
+
+    def has_focus(self) -> bool:
+        """True when the keyboard focus is in the field or the list."""
+        focus = wx.Window.FindFocus()
+        return bool(focus) and (focus is self.search or focus is self.list or self.search.IsDescendant(focus))
+
+    # -- typing and searching ---------------------------------------------------------------------------
+
+    def _on_text(self, _event: wx.CommandEvent) -> None:
+        """Restart the debounce timer on every keystroke."""
+        self._timer.StartOnce(SEARCH_DEBOUNCE_MS)
+
+    def _on_focus(self, event: wx.FocusEvent) -> None:
+        """Offer the first matches as soon as the field gets the focus with nothing typed."""
+        event.Skip()
+        if self._show_empty and not self.search.GetValue() and self._last_query is None:
+            self._timer.StartOnce(SEARCH_DEBOUNCE_MS)
+
+    def _on_cancel(self, _event: wx.CommandEvent) -> None:
+        """The field's cancel button: clear and close."""
+        self.reset()
+
+    def _on_timer(self, _event: wx.TimerEvent) -> None:
+        """The pause after typing is over: search now."""
+        self.search_now(self.search.GetValue())
+
+    def search_now(self, text: str) -> None:
+        """Start a search for ``text`` on a worker thread (also callable directly, without the debounce)."""
+        text = text.strip()
+        if not text and not self._show_empty:
+            self._close_list()
+            return
+        fn = self._get_search_fn()
+        if fn is None:
+            self._show_status("Set the server address and token in Settings first.", error=True)
+            return
+        self._generation += 1
+        gen = self._generation
+        self._last_query = text
+        self._show_status("Searching…")
+        self._runner.run(
+            lambda: fn(text),
+            lambda res, g=gen, t=text: self._on_results(g, t, res),
+            lambda exc, g=gen: self._on_error(g, exc),
+        )
+
+    def _on_results(self, gen: int, text: str, results: list[PartInfo]) -> None:
+        """Show the answer unless a newer search has been started since."""
+        if gen != self._generation or not self:
+            return
+        self._results = list(results)
+        self.list.DeleteAllItems()
+        if not results:
+            self.list.Hide()
+            self._show_status(f"No {self._what} match “{text}”." if text else f"No {self._what} found.")
+            self._relayout()
+            return
+        for p in results:
+            idx = self.list.InsertItem(self.list.GetItemCount(), p.ipn or "—")
+            self.list.SetItem(idx, 1, p.name)
+            self.list.SetItem(idx, 2, p.revision)
+            self.list.SetItem(idx, 3, truncate(p.description, 70))
+        # Only as tall as the answer (at most ``list_rows`` rows plus the header): no empty area.
+        shown = min(len(results), self._list_rows)
+        self.list.SetMinSize((-1, self._row_h * shown + px(34)))
+        self.list.Select(0)
+        self.list.Show()
+        self._show_status(
+            f"{len(results)} match{'es' if len(results) != 1 else ''} – "
+            "↑↓ to move, Enter to pick, Esc to close"
+        )
+        self._relayout()
+
+    def _on_error(self, gen: int, exc: BaseException) -> None:
+        """Show a failed search under the field (the banner is for the main flow)."""
+        if gen != self._generation or not self:
+            return
+        self.list.Hide()
+        self._show_status(f"Search failed: {exc}", error=True)
+        self._relayout()
+
+    def _show_status(self, text: str, error: bool = False) -> None:
+        """Set the small line under the field."""
+        self.status.SetForegroundColour(wx.Colour(160, 32, 48) if error else wx.Colour(96, 96, 96))
+        self.status.SetLabel(text)
+        self.status.Show()
+        self._relayout()
+
+    def _close_list(self) -> None:
+        """Hide the list and the status line."""
+        self.list.Hide()
+        self.status.Hide()
+        self._last_query = None
+        self._relayout()
+
+    def _relayout(self) -> None:
+        """Re-run the layout of this panel and of the page that holds it."""
+        self.Layout()
+        self.InvalidateBestSize()
+        top = self.GetParent()
+        while top is not None and top.GetParent() is not None and not top.IsTopLevel():
+            top.Layout()
+            top = top.GetParent()
+        if top is not None:
+            top.Layout()
+
+    # -- picking ----------------------------------------------------------------------------------------
+
+    def selected_part(self) -> PartInfo | None:
+        """The highlighted result, if any."""
+        idx = self.list.GetFirstSelected()
+        return self._results[idx] if 0 <= idx < len(self._results) else None
+
+    def _enter(self) -> None:
+        """Enter: pick the highlighted result, or search right away when there is none to pick yet."""
+        if self.list.IsShown() and self.selected_part() is not None and self._timer.IsRunning() is False:
+            self.pick_current()
+        else:
+            self._timer.Stop()
+            self.search_now(self.search.GetValue())
+
+    def pick_current(self) -> None:
+        """Choose the highlighted result."""
+        part = self.selected_part()
+        if part is not None and self.list.IsShown():
+            self._on_pick(part)
+
+    def _on_list_click(self, event: wx.MouseEvent) -> None:
+        """A click on a result picks it."""
+        event.Skip()
+        idx, _flags = self.list.HitTest(event.GetPosition())
+        if idx >= 0 and idx < len(self._results):
+            self.list.Select(idx)
+            wx.CallAfter(self.pick_current)
+
+    def handle_key(self, event: wx.KeyEvent) -> bool:
+        """Arrow / Enter / Esc while the field has the focus; True when the key was used."""
+        if not self.has_focus():
+            return False
+        code = event.GetKeyCode()
+        if code == wx.WXK_ESCAPE:
+            if self.list.IsShown() or self.status.IsShown():
+                self._generation += 1
+                self._close_list()
+                return True
+            return False
+        if code in (wx.WXK_DOWN, wx.WXK_UP) and self.list.IsShown() and self.list.GetItemCount():
+            cur = self.list.GetFirstSelected()
+            nxt = min(max(cur + (1 if code == wx.WXK_DOWN else -1), 0), self.list.GetItemCount() - 1)
+            self.list.Select(nxt)
+            self.list.EnsureVisible(nxt)
+            return True
+        if code in (wx.WXK_RETURN, wx.WXK_NUMPAD_ENTER):
+            self._enter()
+            return True
+        return False

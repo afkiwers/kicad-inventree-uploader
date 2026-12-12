@@ -1,0 +1,464 @@
+"""Drive the plugin window into named states against the dev InvenTree and save PNG screenshots.
+
+    .venv/Scripts/python tools/dev/window_shot.py --states diff,report --out out/shots
+
+States: settings, first-run, search, empty-target, diff, link, confirm, report, error (``--states all`` runs
+them all). Safety: the settings live in a TEMPORARY folder (INVENTREE_BOM_CONFIG_DIR), the token of
+dev/.env.test reaches the window only through an in-memory keyring backend, nothing is written next to the
+user's real settings, and the ``report`` state uploads to a scratch assembly it creates and deletes again (the
+seeded assemblies are never written).
+"""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import os
+import shutil
+import sys
+import tempfile
+import time
+import uuid
+from collections.abc import Callable
+from pathlib import Path
+
+try:  # real pixels: the same coordinates for the window, the screen DC and the layout
+    ctypes.windll.shcore.SetProcessDpiAwareness(2)
+except (AttributeError, OSError):
+    pass
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "tests"))
+
+import keyring  # noqa: E402
+import keyring.backend  # noqa: E402
+import keyring.errors  # noqa: E402
+import wx  # noqa: E402
+
+from inventree_bom import settings as st  # noqa: E402
+from inventree_bom.inventree_api import InvenTreeClient  # noqa: E402
+from inventree_bom.ui import dialogs  # noqa: E402
+from inventree_bom.ui.dpi import px  # noqa: E402
+from inventree_bom.ui.main_frame import MainFrame, StartOptions  # noqa: E402
+
+FIXTURE = ROOT / "tests" / "fixtures" / "demo_parts.json"
+BOARD = "demo-board.kicad_pcb"
+ALL_STATES = [
+    "settings",
+    "first-run",
+    "search",
+    "empty-target",
+    "diff",
+    "link",
+    "confirm",
+    "report",
+    "connect",
+    "error",
+]
+
+
+class MemoryKeyring(keyring.backend.KeyringBackend):
+    """In-memory keyring: the token never touches the disk or the user's credential store."""
+
+    priority = 1
+
+    def __init__(self) -> None:
+        """Start empty."""
+        super().__init__()
+        self.store: dict[tuple[str, str], str] = {}
+
+    def get_password(self, service, username):
+        """Return the stored secret or None."""
+        return self.store.get((service, username))
+
+    def set_password(self, service, username, password):
+        """Store a secret."""
+        self.store[(service, username)] = password
+
+    def delete_password(self, service, username):
+        """Delete a secret."""
+        if self.store.pop((service, username), None) is None:
+            raise keyring.errors.PasswordDeleteError("missing")
+
+
+def load_env() -> tuple[str, str]:
+    """URL and token of the dev server from dev/.env.test (values are never printed)."""
+    env = {}
+    for line in (ROOT / "dev" / ".env.test").read_text(encoding="utf-8").splitlines():
+        if "=" in line and not line.startswith("#"):
+            k, v = line.split("=", 1)
+            env[k.strip()] = v.strip()
+    return env["INVENTREE_TEST_URL"], env["INVENTREE_TEST_TOKEN"]
+
+
+def pump(seconds: float = 0.0, until: Callable[[], bool] | None = None, timeout: float = 40.0) -> bool:
+    """Run the event loop for ``seconds`` or until ``until()`` is true (returns whether it was).
+
+    A real event loop is dispatched by hand (``wx.Yield`` does not deliver WM_TIMER reliably), so timers and
+    ``wx.CallLater`` fire as in the running application.
+    """
+    loop = wx.GUIEventLoop()
+    active = wx.EventLoopActivator(loop)
+    end = time.monotonic() + (timeout if until else seconds)
+    try:
+        while time.monotonic() < end:
+            while loop.Pending():
+                loop.Dispatch()
+            loop.ProcessIdle()
+            wx.GetApp().ProcessPendingEvents()
+            if until is not None and until():
+                return True
+            time.sleep(0.01)
+    finally:
+        del active
+    return until() if until else True
+
+
+def _print_window(hwnd: int, w: int, h: int):
+    """Render a window with PrintWindow (its own content, whatever lies on top of it) into a PIL image."""
+    from ctypes import wintypes
+
+    from PIL import Image
+
+    user32, gdi32 = ctypes.windll.user32, ctypes.windll.gdi32
+    for fn in (
+        user32.GetWindowDC,
+        gdi32.CreateCompatibleDC,
+        gdi32.CreateCompatibleBitmap,
+        gdi32.SelectObject,
+    ):
+        fn.restype = ctypes.c_void_p
+    user32.GetWindowDC.argtypes = [ctypes.c_void_p]
+    gdi32.CreateCompatibleDC.argtypes = [ctypes.c_void_p]
+    gdi32.CreateCompatibleBitmap.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
+    gdi32.SelectObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    user32.PrintWindow.argtypes = [ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT]
+    gdi32.GetDIBits.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        wintypes.UINT,
+        wintypes.UINT,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        wintypes.UINT,
+    ]
+    gdi32.DeleteObject.argtypes = [ctypes.c_void_p]
+    gdi32.DeleteDC.argtypes = [ctypes.c_void_p]
+    user32.ReleaseDC.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+
+    class BitmapInfoHeader(ctypes.Structure):
+        """BITMAPINFOHEADER."""
+
+        _fields_ = [
+            ("size", wintypes.DWORD),
+            ("width", wintypes.LONG),
+            ("height", wintypes.LONG),
+            ("planes", wintypes.WORD),
+            ("bits", wintypes.WORD),
+            ("compression", wintypes.DWORD),
+            ("image_size", wintypes.DWORD),
+            ("xppm", wintypes.LONG),
+            ("yppm", wintypes.LONG),
+            ("used", wintypes.DWORD),
+            ("important", wintypes.DWORD),
+        ]
+
+    hdc = user32.GetWindowDC(hwnd)
+    mdc = gdi32.CreateCompatibleDC(hdc)
+    bmp = gdi32.CreateCompatibleBitmap(hdc, w, h)
+    gdi32.SelectObject(mdc, bmp)
+    user32.PrintWindow(hwnd, mdc, 2)  # PW_RENDERFULLCONTENT
+    header = BitmapInfoHeader(ctypes.sizeof(BitmapInfoHeader), w, -h, 1, 32, 0, 0, 0, 0, 0, 0)
+    buf = ctypes.create_string_buffer(w * h * 4)
+    gdi32.GetDIBits(mdc, bmp, 0, h, buf, ctypes.byref(header), 0)
+    gdi32.DeleteObject(bmp)
+    gdi32.DeleteDC(mdc)
+    user32.ReleaseDC(hwnd, hdc)
+    return Image.frombuffer("RGBA", (w, h), buf, "raw", "BGRA", 0, 1).convert("RGB")
+
+
+def capture(win: wx.Window, path: Path) -> None:
+    """Save a PNG of a top-level window (its own pixels: other windows on top of it do not show up)."""
+    win.Refresh()
+    pump(0.4)
+    win.Update()
+    pump(0.6)
+    rect = win.GetScreenRect()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _print_window(win.GetHandle(), rect.width, rect.height).save(path)
+    print("saved", path)
+
+
+class Session:
+    """One state: a temporary settings folder, a window and helpers to drive it."""
+
+    def __init__(self, url: str, token: str, out: Path) -> None:
+        """Remember the dev server and the output folder."""
+        self.url, self.token, self.out = url, token, out
+        self.frame: MainFrame | None = None
+        self.tmp = ""
+
+    def open(
+        self, *, configured: bool = True, token: str | None = None, target: int | None = None, **flags
+    ) -> MainFrame:
+        """Create fresh settings (and keyring), then the window, and wait until it has loaded."""
+        self.tmp = tempfile.mkdtemp(prefix="invbom-shot-")
+        os.environ["INVENTREE_BOM_CONFIG_DIR"] = self.tmp
+        keyring.set_keyring(MemoryKeyring())
+        s = st.Settings(
+            server_url=self.url if configured else "",
+            win_x=px(20),
+            win_y=px(10),
+            win_w=px(1180),
+            win_h=px(800),
+            **flags,
+        )
+        if target is not None:
+            s.set_last_target(BOARD, target)
+        if configured:
+            st.set_token(self.url, token or self.token)
+        self.frame = MainFrame(StartOptions(parts_json=str(FIXTURE), board_name=BOARD), s)
+        self.frame.Show()
+        self.frame.start()
+        pump(until=lambda: self.frame.idle and not self.frame.loading)
+        pump(0.6)
+        return self.frame
+
+    def shot(self, name: str, win: wx.Window | None = None) -> None:
+        """Screenshot of the frame (or another window) as ``<name>.png``."""
+        capture(win or self.frame, self.out / f"{name}.png")
+
+    def close(self) -> None:
+        """Close the window and delete the temporary settings."""
+        if self.frame:
+            self.frame.Close()
+            pump(0.3)
+            if self.frame:
+                self.frame.Destroy()
+            pump(0.2)
+            self.frame = None
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+
+def find_dialog(kind: type) -> wx.Dialog | None:
+    """The open dialog of a class (modal dialogs are top-level windows)."""
+    for w in wx.GetTopLevelWindows():
+        if isinstance(w, kind):
+            return w
+    return None
+
+
+def after_dialog(kind: type, action: Callable[[wx.Dialog], None], delay: int = 400) -> None:
+    """Poll (inside the modal loop) until a dialog of ``kind`` exists, then call ``action(dialog)``."""
+
+    def poll() -> None:
+        """Run the action when the dialog is there, else look again shortly."""
+        dlg = find_dialog(kind)
+        if dlg is None:
+            wx.CallLater(150, poll)
+        else:
+            action(dlg)
+
+    wx.CallLater(delay, poll)
+
+
+def state_settings(s: Session) -> None:
+    """The Settings page of a configured plugin."""
+    f = s.open(target=22)
+    f.notebook.SetSelection(1)
+    pump(0.6)
+    s.shot("settings")
+
+
+def state_first_run(s: Session) -> None:
+    """Nothing stored: the window opens on Settings with the welcome hint."""
+    s.open(configured=False)
+    s.shot("first-run")
+
+
+def state_search(s: Session) -> None:
+    """Typed "PCBA": the result list is open under the search box."""
+    f = s.open()
+    f.search_box.search.SetValue("PCBA")
+    pump(until=lambda: f.search_box.list.IsShown() and f.search_box.list.GetItemCount() > 0)
+    pump(0.5)
+    s.shot("search")
+
+
+def state_empty_target(s: Session) -> None:
+    """The sensor assembly (no BOM yet): the primary button says Upload BOM."""
+    s.open(target=24)
+    s.shot("empty-target")
+
+
+def state_diff(s: Session) -> None:
+    """The demo assembly with its BOM: banner and coloured diff, a changed row selected."""
+    f = s.open(target=22)
+    for i, r in enumerate(f.view_rows):
+        if r.status.name == "CHANGED":
+            f.list.Select(i)
+            break
+    pump(0.5)
+    s.shot("diff")
+
+
+def state_link(s: Session) -> None:
+    """Linking on: the link dialog for an unmatched row, then the row after linking."""
+    f = s.open(target=22, link_unmatched_by_search=True)
+    for i, r in enumerate(f.view_rows):
+        if r.status.name == "UNMATCHED" and "RES-NOPE" in r.ipn:
+            f.list.Select(i)
+            break
+    pump(0.4)
+
+    def act(dlg: dialogs.LinkDialog) -> None:
+        """Type a query, wait for results, capture, pick the first one."""
+        dlg.box.search.SetValue("1k")
+
+        def ready() -> None:
+            """Poll for the results, then screenshot and choose."""
+            if dlg.box.list.IsShown() and dlg.box.list.GetItemCount() > 0:
+                wx.CallLater(500, finish)
+            else:
+                wx.CallLater(150, ready)
+
+        def finish() -> None:
+            """Capture the dialog and pick the first result."""
+            capture(dlg, s.out / "link.png")
+            dlg.box.list.Select(0)
+            dlg.box.pick_current()
+
+        ready()
+
+    after_dialog(dialogs.LinkDialog, act)
+    f.link_selected()
+    pump(until=lambda: f.idle)
+    pump(0.5)
+    for i, r in enumerate(f.view_rows):
+        if r.linked:
+            f.list.Select(i)
+            break
+    pump(0.4)
+    s.shot("link-done")
+
+
+def state_confirm(s: Session) -> None:
+    """The overwrite confirmation of the demo assembly."""
+    f = s.open(target=22)
+
+    def act(dlg: dialogs.ConfirmOverwriteDialog) -> None:
+        """Capture the dialog, then Cancel."""
+        capture(dlg, s.out / "confirm.png")
+        dlg.EndModal(wx.ID_CANCEL)
+
+    after_dialog(dialogs.ConfirmOverwriteDialog, act)
+    f.on_primary()
+    pump(0.3)
+
+
+def state_report(s: Session) -> None:
+    """Upload to a scratch assembly, show the report, then the "matches" state afterwards."""
+    client = InvenTreeClient(s.url, s.token)
+    ipn = f"TEST-ASSY-{uuid.uuid4().hex[:8]}"
+    category = client._request("GET", "/api/part/22/")["category"]
+    pk = client._request(
+        "POST",
+        "/api/part/",
+        json={
+            "name": "Scratch assembly (screenshot test)",
+            "IPN": ipn,
+            "description": "created by window_shot, deleted afterwards",
+            "category": category,
+            "assembly": True,
+            "component": False,
+            "active": True,
+        },
+    )["pk"]
+    try:
+        f = s.open(target=pk, link_unmatched_by_search=False, validate_after_upload=False)
+        s.shot("before-upload")
+
+        def act(dlg: dialogs.ReportDialog) -> None:
+            """Capture the report and close it."""
+            capture(dlg, s.out / "report.png")
+            dlg.EndModal(wx.ID_CLOSE)
+
+        after_dialog(dialogs.ReportDialog, act, delay=600)
+        f.on_primary()
+        pump(until=lambda: f.idle and not f.loading and f.diff is not None and not f.diff.has_changes)
+        pump(0.6)
+        s.shot("report-after")
+    finally:
+        s.close()
+        for item in client.get_bom(pk):
+            client.delete_bom_item(item.pk)
+        client._request("PATCH", f"/api/part/{pk}/", json={"active": False})
+        client._request("DELETE", f"/api/part/{pk}/")
+        print("scratch assembly removed")
+
+
+def state_connect(s: Session) -> None:
+    """First run: type address and token, Test connection, Save; the window then loads the BOM page."""
+    f = s.open(configured=False)
+    sp = f.settings_page
+    sp.url.SetValue(s.url)
+    sp.token.SetValue(s.token)
+    sp._on_test(None)
+    pump(until=lambda: sp.test_result.GetLabel().startswith(("\u2713", "\u2717")))
+    s.shot("connect-test")
+    sp._save(False)
+    pump(until=lambda: f.notebook.GetSelection() == 0 and f.idle and not f.loading)
+    pump(0.6)
+    s.shot("connect-saved")
+
+
+def state_error(s: Session) -> None:
+    """A wrong token: red banner with Open settings / Retry."""
+    s.open(token="wrong-token-for-the-screenshot", target=22)
+    s.shot("error")
+
+
+STATES = {
+    "settings": state_settings,
+    "first-run": state_first_run,
+    "search": state_search,
+    "empty-target": state_empty_target,
+    "diff": state_diff,
+    "link": state_link,
+    "confirm": state_confirm,
+    "report": state_report,
+    "connect": state_connect,
+    "error": state_error,
+}
+
+
+def main() -> int:
+    """Parse the arguments and run the chosen states one by one."""
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--states", default="all", help="comma separated list, or 'all'")
+    ap.add_argument("--out", default="out/shots")
+    args = ap.parse_args()
+    names = ALL_STATES if args.states == "all" else [n.strip() for n in args.states.split(",")]
+    unknown = [n for n in names if n not in STATES]
+    if unknown:
+        ap.error(f"unknown state(s): {', '.join(unknown)}")
+    url, token = load_env()
+    out = Path(args.out).resolve()
+    app = wx.App()
+    rc = 0
+    for name in names:
+        s = Session(url, token, out)
+        try:
+            STATES[name](s)
+        except Exception as exc:  # noqa: BLE001 - report and go on with the next state
+            print(f"state {name} FAILED: {exc!r}")
+            rc = 1
+        finally:
+            s.close()
+    del app
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

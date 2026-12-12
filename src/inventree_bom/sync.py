@@ -5,13 +5,16 @@ from __future__ import annotations
 import csv
 import enum
 import io
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from .diff import BomDiff, DiffEntry
+from .diff import BomDiff, DiffEntry, diff_bom
 from .inventree_api import InvenTreeError
-from .models import BomResult
+from .models import BomLine, BomResult, PartInfo, ServerBomItem
+
+log = logging.getLogger("inventree_bom")
 
 
 class BomWriter(Protocol):
@@ -62,6 +65,7 @@ class UploadReport:
     skipped: list[str] = field(
         default_factory=list
     )  # board parts not uploaded (unmatched, DNP, ...), with reason
+    kept: list[str] = field(default_factory=list)  # server lines left alone on purpose (add-and-update mode)
     cancelled: bool = False
     validated: bool | None = None  # None: not requested / not attempted
     validate_message: str = ""
@@ -129,6 +133,12 @@ class UploadReport:
                     f"| {s.action} | {_md(s.label)} | {s.quantity:g} | {_md(s.reference)} | {_md(result)} |"
                 )
             lines.append("")
+        if self.kept:
+            lines += (
+                ["## Kept on the server (not removed or reduced)", ""]
+                + [f"- {_md(u)}" for u in self.kept]
+                + [""]
+            )
         if self.unchanged:
             lines += ["## Unchanged", ""] + [f"- {_md(u)}" for u in self.unchanged] + [""]
         if self.skipped:
@@ -145,6 +155,7 @@ class UploadReport:
         ]
         rows += [["none", u, "", "", "unchanged", ""] for u in self.unchanged]
         rows += [["none", u, "", "", "skipped", ""] for u in self.skipped]
+        rows += [["none", u, "", "", "kept", ""] for u in self.kept]
         for row in rows:
             w.writerow([csv_safe(c) for c in row])
         return buf.getvalue()
@@ -188,7 +199,7 @@ def apply(
     called after each step. A changed line sends only the fields that differ, so its note and flags survive.
     The BOM is validated only when ``validate`` is set, nothing failed and the run was not cancelled.
     """
-    report = UploadReport(target=target_label, skipped=skipped_from(bom_result))
+    report = UploadReport(target=target_label, skipped=skipped_from(bom_result), kept=list(diff.kept))
     report.unchanged = [e.label for e in diff.unchanged]
     plan: list[tuple[str, DiffEntry]] = (
         [("update", e) for e in diff.changed]
@@ -218,10 +229,13 @@ def apply(
                 assert entry.server is not None
                 client.delete_bom_item(entry.server.pk)
             report.steps.append(StepResult(action, entry.label, StepStatus.OK, qty, ref))
-        except InvenTreeError as e:
-            report.steps.append(StepResult(action, entry.label, StepStatus.FAILED, qty, ref, str(e)))
+        except Exception as e:  # noqa: BLE001 - whatever goes wrong in one step must not lose the report
+            report.steps.append(StepResult(action, entry.label, StepStatus.FAILED, qty, ref, _readable(e)))
         if progress is not None:
-            progress(done + 1, total, f"{action} {entry.label}")
+            try:
+                progress(done + 1, total, f"{action} {entry.label}")
+            except Exception:  # noqa: BLE001 - a broken progress callback must not stop the upload
+                log.warning("progress callback failed", exc_info=True)
 
     if validate and not report.cancelled and not report.failed:
         try:
@@ -229,7 +243,69 @@ def apply(
             report.validated = True
             if isinstance(status, dict) and status.get("pending"):
                 report.validate_message = "validation is queued on the server"
-        except InvenTreeError as e:
+        except Exception as e:  # noqa: BLE001 - the BOM is uploaded; only its validation failed
             report.validated = False
-            report.validate_message = str(e)
+            report.validate_message = _readable(e)
     return report
+
+
+def _readable(exc: Exception) -> str:
+    """Message for the report: the text of our own errors, class and text for anything unexpected."""
+    if isinstance(exc, InvenTreeError):
+        return str(exc)
+    log.warning("unexpected error while uploading: %r", exc, exc_info=True)
+    return f"unexpected error ({exc.__class__.__name__}): {exc}"
+
+
+class StaleBomError(Exception):
+    """The target's BOM on the server is no longer what the user confirmed (someone else changed it)."""
+
+    def __init__(self, fresh_bom: list[ServerBomItem], part: PartInfo) -> None:
+        """Keep the BOM and part as the server has them now, so the window can show the new differences."""
+        super().__init__("the InvenTree BOM changed since it was loaded")
+        self.fresh_bom = fresh_bom
+        self.part = part
+
+
+class TargetBlockedError(Exception):
+    """The target assembly cannot take a BOM any more (locked, deactivated, ...)."""
+
+    def __init__(self, part: PartInfo) -> None:
+        """Remember the part with its current state."""
+        super().__init__(f"{part.label} is {part.blocked_reason}")
+        self.part = part
+
+
+class BomReader(Protocol):
+    """The client methods :func:`recheck` needs."""
+
+    def get_part(self, pk: int) -> PartInfo:
+        """One part."""
+
+    def get_bom(self, part_pk: int) -> list[ServerBomItem]:
+        """Its BOM lines."""
+
+
+def recheck(
+    client: BomReader,
+    target_pk: int,
+    lines: list[BomLine],
+    confirmed: BomDiff,
+    *,
+    compress: bool = False,
+    keep_existing: bool = False,
+) -> BomDiff:
+    """Fetch the target and its BOM afresh and make sure the confirmed diff still describes them.
+
+    Returns the new diff (equal in effect to ``confirmed``). Raises :class:`TargetBlockedError` when the
+    target became locked / inactive meanwhile and :class:`StaleBomError` when the server's lines differ from
+    those the user confirmed, before anything has been written.
+    """
+    part = client.get_part(target_pk)
+    if part.blocked_reason:
+        raise TargetBlockedError(part)
+    fresh = client.get_bom(target_pk)
+    now = diff_bom(fresh, lines, target_pk, compress=compress, keep_existing=keep_existing)
+    if now.signature() != confirmed.signature():
+        raise StaleBomError(fresh, part)
+    return now

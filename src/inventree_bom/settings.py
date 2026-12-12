@@ -51,6 +51,8 @@ class Settings:
     verify_tls: bool = True
     timeout_s: float = 15.0
     last_targets: dict[str, int] = field(default_factory=dict)
+    # Plain-http server addresses (not on this computer) whose unencrypted token transfer the user accepted.
+    insecure_confirmed: list[str] = field(default_factory=list)
     win_x: int | None = None
     win_y: int | None = None
     win_w: int | None = None
@@ -160,7 +162,10 @@ def _from_dict(data: dict) -> Settings:
             continue
         value = data[f.name]
         try:
-            if f.name == "last_targets":
+            if f.name == "insecure_confirmed":
+                if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+                    raise ValueError("not a list of strings")
+            elif f.name == "last_targets":
                 if not isinstance(value, dict):
                     raise ValueError("not an object")
                 value = {
@@ -193,8 +198,9 @@ def save(settings: Settings) -> Path:
 def normalise_server_url(url: str) -> str:
     """Return the canonical form of an InvenTree server URL.
 
-    Strips whitespace and a trailing slash, lowercases scheme and host, adds ``https://`` when no scheme is
-    given. Raises ValueError for non-http(s) schemes, a missing host or embedded credentials (user:pass@host).
+    Strips whitespace and a trailing slash (and a trailing ``/api``: the REST root is not the server address),
+    lowercases scheme and host, adds ``https://`` when no scheme is given. Raises ValueError for non-http(s)
+    schemes, a missing host or embedded credentials (user:pass@host).
     """
     text = (url or "").strip()
     if not text:
@@ -218,7 +224,10 @@ def normalise_server_url(url: str) -> str:
     if ":" in host:  # IPv6 literal
         host = f"[{host}]"
     netloc = host if port is None else f"{host}:{port}"
-    return f"{scheme}://{netloc}{parts.path.rstrip('/')}"
+    path = parts.path.rstrip("/")
+    if path.lower().endswith("/api"):
+        path = path[: -len("/api")]
+    return f"{scheme}://{netloc}{path}"
 
 
 def is_insecure_url(url: str) -> bool:

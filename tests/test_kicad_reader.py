@@ -108,3 +108,65 @@ def test_connect_errors(monkeypatch):
     fake.KiCad = Old
     with pytest.raises(kicad_reader.KiCadConnectionError, match="KiCad 9.0 found"):
         kicad_reader.connect()
+
+
+# -- real kipy objects (not look-alikes): the mapping must work with what KiCad's API really returns ----
+
+
+def real_footprint(ref, value, lib, name, fields=(), dnp=False, excl=False, not_in_sch=False):
+    """A genuine ``kipy.board_types.FootprintInstance`` built from its protobuf messages."""
+    from kipy.board_types import Field, FootprintInstance
+
+    fp = FootprintInstance()
+    fp.reference_field.text.value = ref
+    fp.value_field.text.value = value
+    for fname, fvalue in fields:
+        f = Field()
+        f.name = fname
+        f.text.value = fvalue
+        fp.definition.add_item(f)
+    fp.definition.id.library = lib
+    fp.definition.id.name = name
+    fp.proto.attributes.do_not_populate = dnp
+    fp.proto.attributes.exclude_from_bill_of_materials = excl
+    fp.proto.attributes.not_in_schematic = not_in_sch
+    return fp
+
+
+def test_real_kipy_footprints_map_to_board_parts():
+    pytest.importorskip("kipy")
+    fps = [
+        real_footprint(
+            "R7", "10k", "Resistor_SMD", "R_0603", [("InvenTree", " RES-10K "), ("MPN", "X")], dnp=True
+        ),
+        real_footprint("TP1", "", "", "TestPoint", excl=True, not_in_sch=True),
+    ]
+    a, b = parts_from_footprints(fps)  # no field_type given: the real kipy Field class is used
+    assert (a.ref, a.value, a.footprint) == ("R7", "10k", "Resistor_SMD:R_0603")
+    assert a.fields == {"InvenTree": " RES-10K ", "MPN": "X"}
+    assert a.dnp and not a.exclude_from_bom and a.in_schematic
+    assert b.footprint == "TestPoint" and b.fields == {}
+    assert b.exclude_from_bom and not b.in_schematic and not b.dnp
+
+
+def test_real_kipy_read_board_path_and_footprints():
+    pytest.importorskip("kipy")
+    fps = [real_footprint("C1", "100n", "Capacitor_SMD", "C_0402", [("PN", "CAP")])]
+    doc = types.SimpleNamespace(board_filename="b.kicad_pcb", project=types.SimpleNamespace(path="C:/proj"))
+    board = types.SimpleNamespace(document=doc, get_footprints=lambda: fps)
+    kicad = types.SimpleNamespace(get_board=lambda: board)
+    path, parts = kicad_reader.read_board(kicad)
+    assert path.replace("\\", "/") == "C:/proj/b.kicad_pcb"
+    assert [(p.ref, p.fields) for p in parts] == [("C1", {"PN": "CAP"})]
+
+
+def test_two_units_of_one_symbol_are_one_footprint_not_a_duplicate():
+    """A multi-unit symbol has ONE footprint, so it appears once with one designator (no false duplicate)."""
+    pytest.importorskip("kipy")
+    from inventree_bom.bom_model import build_lines
+    from inventree_bom.models import PartInfo
+
+    fps = [real_footprint("U1", "TL072", "Package_SO", "SOIC-8", [("PN", "IC")])]
+    ic = PartInfo(3, "op", "IC", "", "", True, False, True, None, "op")
+    res = build_lines(parts_from_footprints(fps), "PN", {"IC": ic})
+    assert res.errors == [] and res.lines[0].refs == ["U1"]

@@ -41,9 +41,24 @@ class FakeSession:
     def __init__(self, handler):
         self.handler = handler
         self.requests = []
+        self.auth = []
+        self.redirects = []
 
-    def request(self, method, url, params=None, json=None, headers=None, timeout=None, verify=None):
+    def request(
+        self,
+        method,
+        url,
+        params=None,
+        json=None,
+        headers=None,
+        timeout=None,
+        verify=None,
+        auth=None,
+        allow_redirects=True,
+    ):
         self.requests.append((method, url, params, json, headers, timeout, verify))
+        self.auth.append(auth)
+        self.redirects.append(allow_redirects)
         return self.handler(method, url, params, json, headers)
 
 
@@ -196,7 +211,12 @@ def test_token_only_in_authorization_header_never_logged(caplog):
     with caplog.at_level(logging.DEBUG, logger="inventree_bom"):
         assert c.whoami() == "admin"
     method, url, params, js, headers, timeout, verify = s.requests[0]
-    assert headers["Authorization"] == f"Token {TOKEN}" and TOKEN not in url and not params
+    # The token travels in the auth hook (which ~/.netrc cannot override), not in a plain header.
+    prepared = requests.Request("GET", url).prepare()
+    s.auth[0](prepared)
+    assert prepared.headers["Authorization"] == f"Token {TOKEN}"
+    assert "Authorization" not in headers and TOKEN not in url and not params
+    assert TOKEN not in repr(s.auth[0])
     assert TOKEN not in caplog.text and caplog.text  # something was logged, without the token
 
 

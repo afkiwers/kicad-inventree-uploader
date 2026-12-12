@@ -10,10 +10,13 @@ from __future__ import annotations
 import ipaddress
 import logging
 import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 from urllib.parse import urlsplit
 
 import requests
+import requests.auth
 
 from .models import PartInfo, ResolveFailure, ServerBomItem
 
@@ -107,6 +110,35 @@ def is_loopback_host(host: str) -> bool:
         return False
 
 
+class _TokenAuth(requests.auth.AuthBase):
+    """Adds the ``Authorization: Token ...`` header through ``requests``' auth hook.
+
+    Passing credentials as ``auth=`` (not as a plain header) stops ``requests`` from replacing them with a
+    ``~/.netrc`` login for the same host, which it does for requests that carry no ``auth`` object.
+    """
+
+    def __init__(self, token: str) -> None:
+        """Keep the token private to this object."""
+        self._token = token
+
+    def __call__(self, r: requests.PreparedRequest) -> requests.PreparedRequest:
+        """Set the header on the outgoing request."""
+        r.headers["Authorization"] = f"Token {self._token}"
+        return r
+
+    def __repr__(self) -> str:
+        """Never show the token."""
+        return "_TokenAuth(***)"
+
+
+def is_pk_text(text: str) -> bool:
+    """Return True for a canonical primary key: ASCII digits only, no leading zero, a sane size.
+
+    ``0603``, ``0113`` and ``\u00b2`` (a superscript two, which ``str.isdigit`` accepts) are IPNs, not pks.
+    """
+    return text.isascii() and text.isdigit() and not text.startswith("0") and len(text) <= 9
+
+
 def _escape_regex(text: str) -> str:
     """Escape regex metacharacters portably (``re.escape`` also escapes ``-`` and spaces)."""
     return re.sub(r"([.^$*+?(){}\[\]|\\])", r"\\\1", text)
@@ -129,7 +161,21 @@ class InvenTreeClient:
         self._token = (token or "").strip()
         self.verify_tls = verify_tls
         self.timeout = timeout
-        self._session = session or requests.Session()
+        # Each thread gets its own Session (a Session is not documented as thread-safe and the window runs
+        # several requests at once); an injected session (tests) is used as it is.
+        self._fixed_session = session
+        self._local = threading.local()
+        self._auth = _TokenAuth(self._token)
+
+    @property
+    def _session(self) -> requests.Session:
+        """The calling thread's ``requests.Session`` (proxy settings from the environment stay in effect)."""
+        if self._fixed_session is not None:
+            return self._fixed_session
+        sess = getattr(self._local, "session", None)
+        if sess is None:
+            sess = self._local.session = requests.Session()
+        return sess
 
     def __repr__(self) -> str:
         """Show the server only; the token is never included."""
@@ -161,7 +207,7 @@ class InvenTreeClient:
         ``retry`` allows one repeat after a connection error; only idempotent GETs pass it.
         """
         url = f"{self.base_url}{path}"
-        headers = {"Authorization": f"Token {self._token}", "Accept": "application/json"}
+        headers = {"Accept": "application/json"}
         attempts = 2 if retry else 1
         for attempt in range(attempts):
             try:
@@ -171,8 +217,11 @@ class InvenTreeClient:
                     params=params,
                     json=json,
                     headers=headers,
+                    auth=self._auth,
                     timeout=self.timeout,
                     verify=self.verify_tls,
+                    # A redirected POST / PATCH / DELETE would be repeated as a GET and look like success.
+                    allow_redirects=method == "GET",
                 )
                 break
             except requests.exceptions.SSLError as e:
@@ -208,6 +257,14 @@ class InvenTreeClient:
                 raise ServerError(
                     "the address answered, but not with InvenTree API data: is the URL right?"
                 ) from e
+        if 300 <= code < 400:
+            where = (
+                self._scrub(str(resp.headers.get("Location", "")))[:200] if hasattr(resp, "headers") else ""
+            )
+            raise InvenTreeError(
+                f"the server redirected the request{' to ' + where if where else ''}: use that address "
+                "(probably https://...) in Settings"
+            )
         detail = self._detail(resp)
         if code == 400:
             raise ValidationError(self._field_errors(resp))
@@ -317,28 +374,52 @@ class InvenTreeClient:
     def resolve(self, keys: list[str]) -> dict[str, PartInfo | ResolveFailure]:
         """Look up the ID strings found on the board.
 
-        An all-digit key is a primary key (when no such part exists it is tried as an IPN, for shops with
-        numeric IPNs); anything else is an IPN, compared case-insensitively because the server does so.
+        A canonical number (ASCII digits, no leading zero, see :func:`is_pk_text`) is a primary key (when no
+        such part exists it is tried as an IPN, for shops with numeric IPNs); anything else, such as ``0603``,
+        is an IPN, compared case-insensitively because the server does so.
         IPNs go out in batches (``IPN_regex``), pks one request each. An IPN used by several parts resolves
         only if exactly one of them is active (or exactly one matches the case exactly); otherwise it fails
         as ambiguous. Inactive parts are returned like any other: the model flags them.
         """
         result: dict[str, PartInfo | ResolveFailure] = {}
         ipn_keys: list[str] = []
+        pk_keys: list[str] = []
         for raw in dict.fromkeys(k.strip() for k in keys):
             if not raw:
                 continue
-            if raw.isdigit() and len(raw) <= 9:
-                try:
-                    result[raw] = self.get_part(int(raw))
-                    continue
-                except NotFoundError:
-                    pass  # maybe a numeric IPN
-            ipn_keys.append(raw)
+            if is_pk_text(raw):
+                pk_keys.append(raw)
+            else:
+                ipn_keys.append(raw)
+        # Primary keys: one GET each, a few at a time (a board with 80 numeric IDs would take minutes
+        # one by one); an unknown pk is tried as a numeric IPN afterwards.
+        for raw, found in zip(pk_keys, self._get_parts(pk_keys), strict=True):
+            if found is None:
+                ipn_keys.append(raw)
+            else:
+                result[raw] = found
         by_ipn = self._fetch_by_ipn(ipn_keys)
         for key in ipn_keys:
             result[key] = self._pick(key, by_ipn.get(key.lower(), []))
         return result
+
+    def _get_parts(self, pks: list[str]) -> list[PartInfo | None]:
+        """Fetch parts by pk in parallel (at most 4 requests at once); None where the pk does not exist.
+
+        Any other failure (token rejected, server down) propagates after the pool has finished.
+        """
+
+        def one(raw: str) -> PartInfo | None:
+            """One GET; a missing part is a normal answer here."""
+            try:
+                return self.get_part(int(raw))
+            except NotFoundError:
+                return None
+
+        if len(pks) < 2:
+            return [one(k) for k in pks]
+        with ThreadPoolExecutor(max_workers=min(4, len(pks)), thread_name_prefix="inventree-pk") as pool:
+            return list(pool.map(one, pks))
 
     @staticmethod
     def _pick(key: str, candidates: list[PartInfo]) -> PartInfo | ResolveFailure:
@@ -424,6 +505,16 @@ class InvenTreeClient:
         """Whole numbers go out as ints (``4`` not ``4.0``)."""
         return int(value) if float(value).is_integer() else value
 
+    @staticmethod
+    def _written(data: Any) -> dict[str, Any]:
+        """Check the body of a successful write: a BOM line (a dict with a ``pk``), else a clear error."""
+        if not isinstance(data, dict) or "pk" not in data or "sub_part" not in data:
+            raise ServerError(
+                "the server answered the change with something that is not a BOM line: check the server "
+                "address (a proxy or a redirect may sit in front of InvenTree)"
+            )
+        return data
+
     def create_bom_item(
         self, part: int, sub_part: int, quantity: float, reference: str, note: str = ""
     ) -> ServerBomItem:
@@ -435,13 +526,15 @@ class InvenTreeClient:
             "reference": reference,
             "note": note,
         }
-        return self._bom_item(self._request("POST", "/api/bom/", json=payload), int(part))
+        data = self._request("POST", "/api/bom/", json=payload)
+        return self._bom_item(self._written(data), int(part))
 
     def update_bom_item(self, pk: int, **fields: Any) -> ServerBomItem:
         """PATCH the given fields of a BOM line (others, such as the note, stay untouched)."""
         if "quantity" in fields:
             fields["quantity"] = self._number(fields["quantity"])
-        return self._bom_item(self._request("PATCH", f"/api/bom/{int(pk)}/", json=fields))
+        data = self._request("PATCH", f"/api/bom/{int(pk)}/", json=fields)
+        return self._bom_item(self._written(data))
 
     def delete_bom_item(self, pk: int) -> None:
         """Delete one BOM line."""

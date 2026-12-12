@@ -115,6 +115,7 @@ def build_lines(
     wanted = id_field.strip().lower()
     skipped: list[SkippedPart] = []
     warnings: list[str] = []
+    errors: list[str] = []
     # Candidates: (part, key) after the skip rules.
     kept: list[tuple[BoardPart, str]] = []
     seen_refs: dict[str, int] = {}
@@ -129,7 +130,13 @@ def build_lines(
             kept.append((p, _field_value(p, wanted)))
             seen_refs[p.ref] = seen_refs.get(p.ref, 0) + 1
     for ref, n in sorted(seen_refs.items(), key=lambda kv: natural_key(kv[0])):
-        if n > 1:
+        # A multi-unit symbol is ONE footprint, so a repeated designator is a real annotation error.
+        if not ref.strip() or ref.strip().endswith("?"):
+            what = f"{ref} is not annotated" if ref.strip() else "a footprint has no reference designator"
+            errors.append(f"{what} — annotate the schematic in KiCad, then Refresh")
+            warnings.append(what)
+        elif n > 1:
+            errors.append(f"{ref} is used by {n} footprints — fix the annotation in KiCad, then Refresh")
             warnings.append(f"designator {ref} is used by {n} footprints")
 
     # Collect per matched part / per unmatched group.
@@ -208,7 +215,9 @@ def build_lines(
             )
         )
     unmatched_lines.sort(key=lambda u: natural_key(u.refs[0]))
-    return BomResult(lines=lines, unmatched=unmatched_lines, skipped=skipped, warnings=warnings)
+    return BomResult(
+        lines=lines, unmatched=unmatched_lines, skipped=skipped, warnings=warnings, errors=errors
+    )
 
 
 def _distinct(items: Iterable[str]) -> list[str]:

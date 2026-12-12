@@ -26,6 +26,7 @@ class PartInfo:
     component: bool
     thumbnail: str | None
     full_name: str
+    locked: bool = False  # a locked assembly's BOM cannot be edited (the part's ``locked`` flag)
 
     @classmethod
     def from_api(cls, data: dict[str, Any]) -> PartInfo:
@@ -41,7 +42,19 @@ class PartInfo:
             component=bool(data.get("component", False)),
             thumbnail=data.get("thumbnail") or None,
             full_name=data.get("full_name") or data.get("name") or "",
+            locked=bool(data.get("locked", False)),
         )
+
+    @property
+    def blocked_reason(self) -> str:
+        """Why this part cannot receive a BOM ("locked", "inactive", "not an assembly"); "" when it can."""
+        if self.locked:
+            return "locked"
+        if not self.active:
+            return "inactive"
+        if not self.assembly:
+            return "not an assembly"
+        return ""
 
     @property
     def label(self) -> str:
@@ -158,3 +171,6 @@ class BomResult:
     unmatched: list[UnmatchedLine] = field(default_factory=list)
     skipped: list[SkippedPart] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # Problems that make an upload meaningless (a designator on two footprints, an unannotated one): the
+    # quantities would be wrong, so the UI blocks the upload until the board is fixed.
+    errors: list[str] = field(default_factory=list)

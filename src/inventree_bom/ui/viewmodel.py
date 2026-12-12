@@ -1,0 +1,463 @@
+"""View-model of the BOM window: everything that can be decided without wxPython.
+
+The wx code only draws what this module computes: the table rows (:func:`build_rows`), filters and
+sorting, the summary line, the status banner, the state of the primary button and the wording of the
+confirmation.
+"""
+
+from __future__ import annotations
+
+import csv
+import enum
+import io
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+
+from ..bom_model import compress_refs, plain_refs
+from ..diff import BomDiff, DiffEntry, DiffKind
+from ..inventree_api import AuthError, ConnectionFailed, InvenTreeError
+from ..models import BomLine, BomResult, PartInfo, UnmatchedLine, natural_key
+from ..sync import csv_safe
+
+MINUS = "−"  # a real minus sign: lines up with the plus in "+5 added, -1 removed"
+
+
+class RowKind(enum.Enum):
+    """Where a table row comes from."""
+
+    LINE = "line"  # a board line matched to an InvenTree part
+    UNMATCHED = "unmatched"  # board parts without an InvenTree part
+    REMOVED = "removed"  # a server line the board does not have
+
+
+class RowStatus(enum.Enum):
+    """Status of a table row; the value is the text shown in the first column."""
+
+    SAME = "✓ Same"
+    ADDED = "+ Added"
+    CHANGED = "~ Changed"
+    REMOVED = f"{MINUS} Removed"
+    WARNING = "⚠ Warning"
+    UNMATCHED = "✗ Unmatched"
+    ERROR = "✗ Error"
+
+
+# Order used when sorting by the status column: what needs attention first.
+_STATUS_ORDER = [
+    RowStatus.ERROR,
+    RowStatus.UNMATCHED,
+    RowStatus.WARNING,
+    RowStatus.CHANGED,
+    RowStatus.ADDED,
+    RowStatus.REMOVED,
+    RowStatus.SAME,
+]
+
+COLUMNS = ["Status", "IPN", "Name", "Qty", "References", "Value", "Footprint", "Note"]
+
+
+class FilterMode(enum.Enum):
+    """The three toggles above the table."""
+
+    ALL = "All"
+    PROBLEMS = "Problems"
+    CHANGES = "Changes"
+
+
+@dataclass(frozen=True)
+class DisplayRow:
+    """One table row, already formatted for display."""
+
+    kind: RowKind
+    status: RowStatus
+    ipn: str
+    name: str
+    qty: str
+    refs: str
+    value: str
+    footprint: str
+    note: str
+    details: tuple[str, ...] = ()
+    group_id: str | None = None  # UnmatchedLine.group_id, for linking
+    linked: bool = False  # the part was picked by hand for this upload
+    has_warning: bool = False
+    first_ref: str = ""
+    qty_sort: float = 0.0
+    part_pk: int | None = None  # the InvenTree part of a matched line
+
+    @property
+    def status_text(self) -> str:
+        """Status as shown: a warning sign is added to rows that carry warnings but have another status."""
+        text = self.status.value
+        if self.linked:
+            text += " · linked"
+        if self.has_warning and self.status not in (RowStatus.WARNING, RowStatus.ERROR, RowStatus.UNMATCHED):
+            text += " ⚠"
+        return text
+
+    @property
+    def is_problem(self) -> bool:
+        """True for rows the "Problems" filter keeps."""
+        return self.has_warning or self.status in (RowStatus.WARNING, RowStatus.UNMATCHED, RowStatus.ERROR)
+
+    @property
+    def is_change(self) -> bool:
+        """True for rows the "Changes" filter keeps."""
+        return self.status in (RowStatus.ADDED, RowStatus.CHANGED, RowStatus.REMOVED)
+
+
+def _qty_text(q: float) -> str:
+    """``4`` for whole numbers, ``0.5`` otherwise."""
+    return f"{q:g}"
+
+
+def _refs_text(refs: Iterable[str], compress: bool) -> str:
+    """Designators as shown in the table (compressed ``R1-R4`` when asked for)."""
+    return compress_refs(refs) if compress else plain_refs(refs)
+
+
+def _line_row(line: BomLine, entry: DiffEntry | None, compress: bool) -> DisplayRow:
+    """Row for a matched board line, coloured by its diff entry (None when no target is chosen yet)."""
+    part = line.part
+    assert part is not None
+    refs = _refs_text(line.refs, compress)
+    qty = _qty_text(line.quantity)
+    note = entry.server.note if entry is not None and entry.server is not None else ""
+    details = [
+        f"Part: {part.label} (InvenTree part {part.pk})",
+        f"Board ID: {line.key}" if line.key else "Board ID: (picked by hand)",
+        f"Designators ({line.quantity}): {', '.join(line.refs)}",
+    ]
+    if line.value or line.footprint:
+        details.append(f"Board value / footprint: {line.value or '-'} / {line.footprint or '-'}")
+    status = RowStatus.SAME
+    if entry is None:
+        status = RowStatus.WARNING if line.warnings else RowStatus.SAME
+    elif entry.kind is DiffKind.ERROR:
+        status = RowStatus.ERROR
+        details.append(f"Error: {entry.message}")
+    elif entry.kind is DiffKind.ADDED:
+        status = RowStatus.ADDED
+        details.append("This line does not exist on the server yet and will be created.")
+    elif entry.kind is DiffKind.CHANGED and entry.server is not None:
+        status = RowStatus.CHANGED
+        if "quantity" in entry.changed_fields:
+            qty = f"{_qty_text(entry.server.quantity)} → {qty}"
+            details.append(f"Quantity: {_qty_text(entry.server.quantity)} → {_qty_text(entry.quantity)}")
+        if "reference" in entry.changed_fields:
+            details.append(f"References on the server: {entry.server.reference or '(none)'}")
+            details.append(f"References on the board:  {refs}")
+        details.append("Only the changed fields are written; the line's note and flags stay.")
+    elif entry.kind is DiffKind.UNCHANGED:
+        status = RowStatus.WARNING if line.warnings else RowStatus.SAME
+        details.append("Identical on the server.")
+    if note:
+        details.append(f"Server note: {note}")
+    for w in line.warnings:
+        details.append(f"⚠ {w}")
+    if line.linked_manually:
+        details.append("The part was linked by hand for this upload (not written back to KiCad).")
+    if not note and line.warnings:
+        note = "; ".join(line.warnings)
+    return DisplayRow(
+        kind=RowKind.LINE,
+        status=status,
+        ipn=part.ipn,
+        name=part.name,
+        qty=qty,
+        refs=refs,
+        value=line.value,
+        footprint=line.footprint,
+        note=note,
+        details=tuple(details),
+        linked=line.linked_manually,
+        has_warning=bool(line.warnings),
+        first_ref=line.refs[0] if line.refs else "",
+        qty_sort=float(line.quantity),
+        part_pk=part.pk,
+    )
+
+
+def _unmatched_row(u: UnmatchedLine, compress: bool) -> DisplayRow:
+    """Row for board parts without an InvenTree part (skipped by the upload)."""
+    return DisplayRow(
+        kind=RowKind.UNMATCHED,
+        status=RowStatus.UNMATCHED,
+        ipn=u.key or "—",
+        name="",
+        qty=_qty_text(u.quantity),
+        refs=_refs_text(u.refs, compress),
+        value=u.value,
+        footprint=u.footprint,
+        note=u.reason,
+        details=(
+            f"Not uploaded: {u.reason}.",
+            f"Board ID: {u.key or '(none)'}",
+            f"Designators ({u.quantity}): {', '.join(u.refs)}",
+            f"Board value / footprint: {u.value or '-'} / {u.footprint or '-'}",
+        ),
+        group_id=u.group_id,
+        first_ref=u.refs[0] if u.refs else "",
+        qty_sort=float(u.quantity),
+    )
+
+
+def _removed_row(entry: DiffEntry) -> DisplayRow:
+    """Row for a server line the board does not have (Overwrite deletes it)."""
+    s = entry.server
+    assert s is not None
+    detail = entry.part
+    refs = s.reference
+    first = refs.split(",")[0].strip() if refs else ""
+    return DisplayRow(
+        kind=RowKind.REMOVED,
+        status=RowStatus.REMOVED,
+        ipn=detail.ipn if detail else f"part {s.sub_part}",
+        name=detail.name if detail else "",
+        qty=_qty_text(s.quantity),
+        refs=refs,
+        value="",
+        footprint="",
+        note=s.note or entry.message,
+        details=(
+            f"On the server only: {entry.message or 'not on the board'}. Overwrite deletes this line.",
+            f"Part: {entry.label}",
+            f"Server quantity {_qty_text(s.quantity)}, references: {refs or '(none)'}",
+            f"Server note: {s.note}" if s.note else "No note on the line.",
+        ),
+        first_ref=first,
+        qty_sort=float(s.quantity),
+    )
+
+
+def build_rows(result: BomResult | None, diff: BomDiff | None, compress: bool = False) -> list[DisplayRow]:
+    """All table rows: matched lines, then unmatched groups, then server-only lines."""
+    if result is None:
+        return []
+    by_line: dict[int, DiffEntry] = {}
+    if diff is not None:
+        for entry in diff.added + diff.changed + diff.unchanged + diff.errors:
+            if entry.board is not None:
+                by_line[id(entry.board)] = entry
+    rows = [_line_row(ln, by_line.get(id(ln)), compress) for ln in result.lines]
+    rows += [_unmatched_row(u, compress) for u in result.unmatched]
+    if diff is not None:
+        rows += [_removed_row(e) for e in diff.removed if e.server is not None]
+    return rows
+
+
+def filter_rows(rows: list[DisplayRow], mode: FilterMode) -> list[DisplayRow]:
+    """Keep what the chosen toggle shows."""
+    if mode is FilterMode.PROBLEMS:
+        return [r for r in rows if r.is_problem]
+    if mode is FilterMode.CHANGES:
+        return [r for r in rows if r.is_change]
+    return list(rows)
+
+
+def sort_rows(rows: list[DisplayRow], column: int, descending: bool = False) -> list[DisplayRow]:
+    """Sort by a column index of :data:`COLUMNS` (references and IPNs use natural order: R2 before R10)."""
+    keys = {
+        0: lambda r: _STATUS_ORDER.index(r.status),
+        1: lambda r: natural_key(r.ipn),
+        2: lambda r: r.name.lower(),
+        3: lambda r: r.qty_sort,
+        4: lambda r: natural_key(r.first_ref),
+        5: lambda r: natural_key(r.value),
+        6: lambda r: r.footprint.lower(),
+        7: lambda r: r.note.lower(),
+    }
+    # Natural order of the first designator breaks ties, so equal values keep a stable, readable order.
+    return sorted(rows, key=lambda r: (keys[column](r), natural_key(r.first_ref)), reverse=descending)
+
+
+def summary_text(result: BomResult | None, board_part_count: int) -> str:
+    """The chips line: ``38 parts on board · 12 BOM lines · 3 unmatched (skipped) · 2 DNP``."""
+    if result is None:
+        return f"{board_part_count} parts on board" if board_part_count else ""
+    pieces = [f"{board_part_count} parts on board", f"{len(result.lines)} BOM lines"]
+    n_unmatched = sum(u.quantity for u in result.unmatched)
+    if n_unmatched:
+        pieces.append(f"{n_unmatched} unmatched (skipped)")
+    dnp = sum(1 for s in result.skipped if s.reason.startswith("DNP"))
+    other = len(result.skipped) - dnp
+    if dnp:
+        pieces.append(f"{dnp} DNP")
+    if other:
+        pieces.append(f"{other} excluded")
+    return " · ".join(pieces)
+
+
+def change_summary(diff: BomDiff, unmatched_parts: int) -> str:
+    """Return the counts as worded in the confirmation (``+5 added, ~2 changed, ...``)."""
+    pieces = [
+        f"+{len(diff.added)} added",
+        f"~{len(diff.changed)} changed",
+        f"{MINUS}{len(diff.removed)} removed",
+    ]
+    if unmatched_parts:
+        pieces.append(f"{unmatched_parts} unmatched skipped")
+    return ", ".join(pieces) + "."
+
+
+@dataclass(frozen=True)
+class UiError:
+    """An error to show in the banner; ``kind`` picks the suggested actions."""
+
+    kind: str  # "kicad" | "auth" | "server" | "other"
+    message: str
+
+
+def classify_error(exc: BaseException) -> UiError:
+    """Turn an exception from a worker into a banner message."""
+    # Imported here so the view-model stays importable without the KiCad reader's optional dependencies.
+    from ..kicad_reader import KiCadBusyError, KiCadConnectionError
+
+    if isinstance(exc, (KiCadConnectionError, KiCadBusyError)):
+        return UiError("kicad", f"Cannot read the board from KiCad: {exc}")
+    if isinstance(exc, AuthError):
+        text = str(exc)
+        return UiError("auth", (text[:1].upper() + text[1:]) if text else "InvenTree rejected the API token.")
+    if isinstance(exc, ConnectionFailed):
+        return UiError("server", f"InvenTree is not reachable: {exc}")
+    if isinstance(exc, InvenTreeError):
+        return UiError("server", f"InvenTree reported a problem: {exc}")
+    return UiError("other", f"Unexpected error: {exc.__class__.__name__}: {exc}")
+
+
+@dataclass(frozen=True)
+class Banner:
+    """What the status banner shows; ``actions`` are ids handled by the frame (``retry`` / ``settings``)."""
+
+    kind: str  # "info" | "warn" | "error" | "ok"
+    text: str
+    actions: tuple[str, ...] = ()
+
+
+def banner_for(
+    *,
+    error: UiError | None,
+    configured: bool,
+    loading: str,
+    target_label: str,
+    diff: BomDiff | None,
+    line_count: int,
+) -> Banner | None:
+    """Decide the banner: errors first, then set-up hints, then what the existing BOM means."""
+    if error is not None:
+        if error.kind == "auth":
+            return Banner("error", error.message, ("settings", "retry"))
+        if error.kind == "kicad":
+            return Banner("error", error.message, ("retry",))
+        return Banner("error", error.message, ("retry", "settings"))
+    if not configured:
+        return Banner(
+            "info",
+            "Enter the InvenTree server address and an API token in Settings to match the board's parts.",
+            ("settings",),
+        )
+    if loading:
+        return Banner("info", loading)
+    if not target_label:
+        return Banner("info", "Search for the InvenTree assembly that should receive this BOM.")
+    if diff is None:
+        return None
+    if diff.is_empty_server:
+        text = f"{target_label} has no BOM yet. Upload BOM adds {line_count} lines."
+        if diff.errors:
+            text += f" {len(diff.errors)} line(s) cannot be uploaded (see the table)."
+        return Banner("info", text)
+    n = diff.server_line_count
+    if not diff.has_changes:
+        return Banner("ok", "The InvenTree BOM already matches the board.")
+    return Banner(
+        "warn",
+        f"{target_label} already has a BOM with {n} line{'s' if n != 1 else ''}. The differences are shown "
+        "below; Overwrite makes the InvenTree BOM match the board (unchanged lines keep their notes).",
+    )
+
+
+@dataclass(frozen=True)
+class ButtonState:
+    """State of the primary button."""
+
+    label: str
+    enabled: bool
+    tooltip: str
+    warning: bool = False  # styled as a destructive action (Overwrite)
+
+
+def primary_button(
+    *,
+    busy: bool,
+    uploading: bool,
+    has_result: bool,
+    has_target: bool,
+    diff: BomDiff | None,
+    has_error: bool,
+) -> ButtonState:
+    """Label, enabled state and tooltip of the Upload / Overwrite button."""
+    if uploading:
+        return ButtonState("Uploading…", False, "An upload is running.")
+    if busy:
+        return ButtonState("Upload BOM", False, "Please wait until the data has been loaded.")
+    if has_error:
+        return ButtonState("Upload BOM", False, "Fix the problem shown above first (Retry or Settings).")
+    if not has_result:
+        return ButtonState("Upload BOM", False, "The board has not been read yet.")
+    if not has_target:
+        return ButtonState("Upload BOM", False, "Choose the InvenTree assembly that gets the BOM first.")
+    if diff is None:
+        return ButtonState("Upload BOM", False, "The assembly's BOM has not been loaded yet.")
+    if diff.is_empty_server:
+        if not diff.added:
+            return ButtonState("Upload BOM", False, "No board part is matched to an InvenTree part.")
+        return ButtonState("Upload BOM", True, f"Create {len(diff.added)} BOM lines on the assembly.")
+    if not diff.has_changes:
+        return ButtonState("Overwrite BOM…", False, "The InvenTree BOM already matches the board.", True)
+    return ButtonState(
+        "Overwrite BOM…",
+        True,
+        "Make the InvenTree BOM match the board; you are asked to confirm.",
+        True,
+    )
+
+
+@dataclass
+class UploadProgress:
+    """Progress of a running upload for the gauge and status text."""
+
+    done: int = 0
+    total: int = 0
+    text: str = ""
+    cancelling: bool = field(default=False)
+
+    @property
+    def fraction(self) -> float:
+        """0..1 (0 while the total is unknown)."""
+        return self.done / self.total if self.total else 0.0
+
+
+def short_name(part: PartInfo) -> str:
+    """``PCBA-DEMO Rev A``: the IPN (or name) and the revision, for sentences."""
+    base = part.ipn or part.name or f"part {part.pk}"
+    return f"{base} Rev {part.revision}" if part.revision else base
+
+
+def part_web_url(server_url: str, pk: int) -> str:
+    """Address of a part's page in InvenTree's web UI (1.x: ``/web/part/<pk>/``)."""
+    return f"{server_url.rstrip('/')}/web/part/{int(pk)}/"
+
+
+def rows_to_csv(rows: list[DisplayRow]) -> str:
+    """The board's side of the table as CSV (server-only rows left out; formulas neutralised)."""
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\n")
+    w.writerow(["IPN", "Name", "Quantity", "References", "Value", "Footprint", "Status", "Note"])
+    for r in rows:
+        if r.kind is RowKind.REMOVED:
+            continue
+        qty = r.qty.split("\u2192")[-1].strip()
+        status = r.status.value.split(" ", 1)[-1]
+        w.writerow([csv_safe(c) for c in (r.ipn, r.name, qty, r.refs, r.value, r.footprint, status, r.note)])
+    return buf.getvalue()

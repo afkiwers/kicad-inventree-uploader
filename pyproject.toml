@@ -34,3 +34,6 @@ ignore = ["D203", "D213", "D105", "D107"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["D"]
+# GUI callbacks and dev tools are documented as descriptions ("The Cancel button: ...") rather than commands.
+"src/inventree_bom/ui/*" = ["D401"]
+"tools/dev/*" = ["D401"]

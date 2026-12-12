@@ -1,0 +1,157 @@
+"""Plain data classes shared by the BOM modules (no I/O, no wx, no kipy)."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+
+def natural_key(text: str) -> list[Any]:
+    """Sort key that orders ``R2`` before ``R10`` (digit runs compare as numbers, case-insensitively)."""
+    return [(0, int(p), "") if p.isdigit() else (1, 0, p.lower()) for p in re.split(r"(\d+)", text) if p]
+
+
+@dataclass(frozen=True)
+class PartInfo:
+    """An InvenTree part as far as the uploader cares about it."""
+
+    pk: int
+    name: str
+    ipn: str
+    revision: str
+    description: str
+    active: bool
+    assembly: bool
+    component: bool
+    thumbnail: str | None
+    full_name: str
+
+    @classmethod
+    def from_api(cls, data: dict[str, Any]) -> PartInfo:
+        """Build a PartInfo from one ``/api/part/`` JSON object (missing keys: defaults)."""
+        return cls(
+            pk=int(data["pk"]),
+            name=data.get("name") or "",
+            ipn=data.get("IPN") or "",
+            revision=data.get("revision") or "",
+            description=data.get("description") or "",
+            active=bool(data.get("active", True)),
+            assembly=bool(data.get("assembly", False)),
+            component=bool(data.get("component", False)),
+            thumbnail=data.get("thumbnail") or None,
+            full_name=data.get("full_name") or data.get("name") or "",
+        )
+
+    @property
+    def label(self) -> str:
+        """Short human label, e.g. ``RES-10K-0603 · Resistor 10k 0603 · Rev A`` (empty pieces left out)."""
+        pieces = [self.ipn, self.name]
+        if self.revision:
+            pieces.append(f"Rev {self.revision}")
+        return " · ".join(p for p in pieces if p) or f"part {self.pk}"
+
+
+@dataclass(frozen=True)
+class ResolveFailure:
+    """Why an ID string could not be turned into exactly one part ("not found", "ambiguous IPN: 2 parts")."""
+
+    reason: str
+
+
+@dataclass(frozen=True)
+class ServerBomItem:
+    """One BOM line as the server holds it.
+
+    ``inherited_from_other`` is true when the line belongs to a template/ancestor of the requested part
+    (the server lists those too): it can be seen but never edited or deleted through the part.
+    """
+
+    pk: int
+    sub_part: int
+    quantity: float
+    reference: str
+    note: str
+    inherited_from_other: bool = False
+    sub_part_detail: PartInfo | None = None
+
+
+@dataclass(frozen=True)
+class BoardPart:
+    """One footprint of the open board with the data the BOM needs."""
+
+    ref: str
+    value: str
+    footprint: str
+    fields: dict[str, str] = field(default_factory=dict)
+    dnp: bool = False
+    exclude_from_bom: bool = False
+    in_schematic: bool = True
+
+
+@dataclass(frozen=True)
+class BomLine:
+    """Board parts that collapse into one BOM line (one InvenTree part, or one unresolved key).
+
+    ``key`` is the raw ID string taken from the board field ("" when the field was missing); ``quantity`` is
+    one per designator. ``linked_manually`` marks a line whose part the user picked by search.
+    """
+
+    part: PartInfo | None
+    key: str
+    refs: list[str]
+    value: str = ""
+    footprint: str = ""
+    warnings: list[str] = field(default_factory=list)
+    linked_manually: bool = False
+
+    @property
+    def quantity(self) -> int:
+        """Number of board parts on the line."""
+        return len(self.refs)
+
+    @property
+    def reference(self) -> str:
+        """The designators as a plain, naturally sorted, comma separated string (``R1, R2, R3``)."""
+        return ", ".join(sorted(self.refs, key=natural_key))
+
+
+@dataclass(frozen=True)
+class UnmatchedLine:
+    """Board parts that could not be assigned to an InvenTree part, with the reason."""
+
+    key: str
+    reason: str
+    refs: list[str]
+    value: str = ""
+    footprint: str = ""
+
+    @property
+    def group_id(self) -> str:
+        """Return the ``manual_links`` key: the ID string, or ``value | footprint`` when there is none."""
+        return self.key or f"{self.value} | {self.footprint}"
+
+    @property
+    def quantity(self) -> int:
+        """Number of board parts on the line."""
+        return len(self.refs)
+
+
+@dataclass(frozen=True)
+class SkippedPart:
+    """A board part left out of the BOM and why (DNP, excluded from BOM, not in schematic, ...)."""
+
+    ref: str
+    reason: str
+    value: str = ""
+    footprint: str = ""
+
+
+@dataclass(frozen=True)
+class BomResult:
+    """Outcome of :func:`inventree_bom.bom_model.build_lines`."""
+
+    lines: list[BomLine] = field(default_factory=list)
+    unmatched: list[UnmatchedLine] = field(default_factory=list)
+    skipped: list[SkippedPart] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)

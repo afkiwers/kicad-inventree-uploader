@@ -13,7 +13,7 @@ authors = [{ name = "Andre Iwers" }]
 dependencies = ["requests>=2.31", "keyring>=24"]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.5", "Pillow>=10", "wxPython>=4.2.2"]
+dev = ["pytest>=8", "ruff>=0.5", "Pillow>=10", "wxPython>=4.2.2", "kicad-python>=0.8.0"]
 plugin = ["kicad-python>=0.8.0"]
 
 [tool.setuptools.packages.find]

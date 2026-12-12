@@ -1,0 +1,217 @@
+"""Turn the board's footprints into BOM lines keyed by InvenTree part (pure logic, no I/O)."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable
+
+from .models import (
+    BoardPart,
+    BomLine,
+    BomResult,
+    PartInfo,
+    ResolveFailure,
+    SkippedPart,
+    UnmatchedLine,
+    natural_key,
+)
+
+_REF_NUM = re.compile(r"^(.*?)(\d+)$")
+_REF_RANGE = re.compile(r"^(.*?)(\d+)\s*-\s*(.*?)(\d+)$")
+_REF_SPLIT = re.compile(r"[,;\s]+")
+
+
+def field_names(parts: Iterable[BoardPart]) -> list[str]:
+    """Sorted (case-insensitively) names of every footprint field on the board, for the settings dropdown."""
+    names = {name for p in parts for name in p.fields if name.strip()}
+    return sorted(names, key=str.lower)
+
+
+def compress_refs(refs: Iterable[str]) -> str:
+    """Designators as text, collapsing runs of three or more consecutive numbers with one prefix.
+
+    ``["R1", "R2", "R3", "R5"]`` -> ``"R1-R3, R5"``. Two in a row stay separate (``R1, R2``): a range would
+    not be shorter. Designators without a trailing number stay as they are.
+    """
+    ordered = sorted(set(refs), key=natural_key)
+    out: list[str] = []
+    i = 0
+    while i < len(ordered):
+        m = _REF_NUM.match(ordered[i])
+        j = i
+        if m:
+            prefix, num = m.group(1), int(m.group(2))
+            # Extend the run while the next designator has the same prefix and the next number.
+            while j + 1 < len(ordered):
+                n = _REF_NUM.match(ordered[j + 1])
+                if not n or n.group(1) != prefix or int(n.group(2)) != num + (j + 1 - i):
+                    break
+                j += 1
+        if j - i >= 2:
+            out.append(f"{ordered[i]}-{ordered[j]}")
+        else:
+            out.extend(ordered[i : j + 1])
+        i = j + 1
+    return ", ".join(out)
+
+
+def plain_refs(refs: Iterable[str]) -> str:
+    """Designators naturally sorted and comma separated (the default for InvenTree's reference field)."""
+    return ", ".join(sorted(refs, key=natural_key))
+
+
+def expand_refs(text: str) -> list[str]:
+    """Split a reference string into designators, expanding same-prefix ranges (``R1-R3`` -> R1, R2, R3).
+
+    Accepts commas, semicolons and whitespace as separators. A token such as ``A-1`` (not a same-prefix range)
+    is kept as one designator. Ranges are expanded only when ascending and under 10 000 entries.
+    """
+    out: list[str] = []
+    for token in _REF_SPLIT.split(text.strip()):
+        if not token:
+            continue
+        m = _REF_RANGE.match(token)
+        if m and m.group(1) == m.group(3) and m.group(1) != "":
+            lo, hi = int(m.group(2)), int(m.group(4))
+            if lo <= hi and hi - lo < 10_000:
+                width = len(m.group(2)) if m.group(2).startswith("0") else 0
+                out.extend(f"{m.group(1)}{n:0{width}d}" for n in range(lo, hi + 1))
+                continue
+        out.append(token)
+    return out
+
+
+def ref_set(text: str) -> frozenset[str]:
+    """Return the set of designators a reference string stands for (``R1-R3`` equals ``R1, R2, R3``)."""
+    return frozenset(expand_refs(text))
+
+
+def _field_value(part: BoardPart, wanted_lower: str) -> str:
+    """Value of the field called ``wanted`` (case-insensitive), stripped; "" when missing or blank."""
+    for name, value in part.fields.items():
+        if name.strip().lower() == wanted_lower:
+            return (value or "").strip()
+    return ""
+
+
+def build_lines(
+    parts: list[BoardPart],
+    id_field: str,
+    resolved: dict[str, PartInfo | ResolveFailure],
+    *,
+    include_dnp: bool = False,
+    manual_links: dict[str, PartInfo] | None = None,
+) -> BomResult:
+    """Group the board's parts into BOM lines.
+
+    ``id_field`` names the footprint field holding the InvenTree ID (pk or IPN); ``resolved`` maps each ID
+    string found on the board to a part or a failure (:meth:`InvenTreeClient.resolve`). ``manual_links``
+    maps an :attr:`UnmatchedLine.group_id` to a part the user chose by search; such a group counts as matched.
+
+    Always skipped: parts excluded from the BOM and parts not in the schematic. DNP parts are skipped unless
+    ``include_dnp``. Matched parts are grouped by InvenTree part (two IDs naming one part merge).
+    """
+    manual_links = manual_links or {}
+    wanted = id_field.strip().lower()
+    skipped: list[SkippedPart] = []
+    warnings: list[str] = []
+    # Candidates: (part, key) after the skip rules.
+    kept: list[tuple[BoardPart, str]] = []
+    seen_refs: dict[str, int] = {}
+    for p in parts:
+        if p.exclude_from_bom:
+            skipped.append(SkippedPart(p.ref, "excluded from BOM", p.value, p.footprint))
+        elif not p.in_schematic:
+            skipped.append(SkippedPart(p.ref, "not in schematic", p.value, p.footprint))
+        elif p.dnp and not include_dnp:
+            skipped.append(SkippedPart(p.ref, "DNP (do not populate)", p.value, p.footprint))
+        else:
+            kept.append((p, _field_value(p, wanted)))
+            seen_refs[p.ref] = seen_refs.get(p.ref, 0) + 1
+    for ref, n in sorted(seen_refs.items(), key=lambda kv: natural_key(kv[0])):
+        if n > 1:
+            warnings.append(f"designator {ref} is used by {n} footprints")
+
+    # Collect per matched part / per unmatched group.
+    matched: dict[int, dict] = {}
+    unmatched: dict[str, dict] = {}
+    for p, key in kept:
+        target = resolved.get(key) if key else None
+        reason = ""
+        manual = False
+        if isinstance(target, PartInfo):
+            pass
+        else:
+            if not key:
+                reason = f"no {id_field} field"
+            elif isinstance(target, ResolveFailure):
+                reason = target.reason
+            else:
+                reason = "not found"
+            group_id = key or f"{p.value} | {p.footprint}"
+            link = manual_links.get(group_id)
+            if link is not None:
+                target, manual = link, True
+            else:
+                g = unmatched.setdefault(group_id, {"key": key, "reason": reason, "parts": []})
+                g["parts"].append(p)
+                continue
+        g = matched.setdefault(target.pk, {"part": target, "keys": [], "parts": [], "manual": False})
+        if key and key not in g["keys"]:
+            g["keys"].append(key)
+        g["parts"].append(p)
+        g["manual"] = g["manual"] or manual
+
+    lines: list[BomLine] = []
+    for g in matched.values():
+        part: PartInfo = g["part"]
+        members: list[BoardPart] = g["parts"]
+        values = _distinct(m.value for m in members)
+        footprints = _distinct(m.footprint for m in members)
+        line_warnings: list[str] = []
+        if len(values) > 1:
+            line_warnings.append("different values on one part: " + ", ".join(values))
+        if len(footprints) > 1:
+            line_warnings.append("different footprints on one part: " + ", ".join(footprints))
+        if not part.active:
+            line_warnings.append("part is inactive in InvenTree")
+        if not part.component:
+            line_warnings.append("part is not marked as a component in InvenTree")
+        lines.append(
+            BomLine(
+                part=part,
+                key=sorted(g["keys"], key=natural_key)[0] if g["keys"] else "",
+                refs=sorted((m.ref for m in members), key=natural_key),
+                value=values[0] if values else "",
+                footprint=footprints[0] if footprints else "",
+                warnings=line_warnings,
+                linked_manually=g["manual"],
+            )
+        )
+    lines.sort(key=lambda ln: natural_key(ln.refs[0]))
+
+    unmatched_lines = []
+    for g in unmatched.values():
+        members = g["parts"]
+        values, footprints = _distinct(m.value for m in members), _distinct(m.footprint for m in members)
+        unmatched_lines.append(
+            UnmatchedLine(
+                key=g["key"],
+                reason=g["reason"],
+                refs=sorted((m.ref for m in members), key=natural_key),
+                value=", ".join(values),
+                footprint=", ".join(footprints),
+            )
+        )
+    unmatched_lines.sort(key=lambda u: natural_key(u.refs[0]))
+    return BomResult(lines=lines, unmatched=unmatched_lines, skipped=skipped, warnings=warnings)
+
+
+def _distinct(items: Iterable[str]) -> list[str]:
+    """Distinct non-blank strings in first-seen order."""
+    out: list[str] = []
+    for s in items:
+        s = (s or "").strip()
+        if s and s not in out:
+            out.append(s)
+    return out

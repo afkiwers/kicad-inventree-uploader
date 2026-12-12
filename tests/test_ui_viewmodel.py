@@ -41,7 +41,7 @@ def test_rows_without_target():
     assert (vm.RowKind.UNMATCHED, vm.RowStatus.UNMATCHED) in kinds
     inactive = next(r for r in rows if r.ipn == "IC-MCU")
     assert inactive.status is vm.RowStatus.WARNING and inactive.has_warning
-    assert next(r for r in rows if r.ipn == "RES-10K").status is vm.RowStatus.SAME
+    assert next(r for r in rows if r.ipn == "RES-10K").status is vm.RowStatus.READY
 
 
 def test_rows_with_diff_all_kinds():
@@ -158,3 +158,29 @@ def test_classify_error_and_names():
     assert vm.part_web_url("http://h:1/", 22) == "http://h:1/web/part/22/"
     assert vm.rows_to_csv([]).startswith("IPN,Name")
     assert line(p, "R1").quantity == 1
+
+
+def test_unchecked_rows_group_by_id_and_skip_excluded():
+    parts = [
+        bp("R1", pn="A"),
+        bp("R2", pn="A"),
+        bp("C1", "100n", "C_0402"),
+        bp("R3", dnp=True, pn="A"),
+        bp("FID1", exclude=True),
+    ]
+    rows = vm.unchecked_rows(parts, "PN")
+    assert [(r.ipn, r.qty, r.status) for r in rows] == [
+        ("—", "1", vm.RowStatus.UNCHECKED),
+        ("A", "2", vm.RowStatus.UNCHECKED),
+    ]
+    assert all(r.kind is vm.RowKind.UNCHECKED and not r.is_problem for r in rows)
+    assert len(vm.unchecked_rows(parts, "PN", include_dnp=True)[1].refs.split(",")) == 3
+
+
+def test_ambiguous_row_names_the_candidates():
+    a, b = part(22, "PCBA-DEMO", revision="A"), part(23, "PCBA-DEMO", revision="B")
+    res = build_lines(
+        [bp("U1", pn="PCBA-DEMO")], "PN", {"PCBA-DEMO": ResolveFailure("ambiguous IPN: 2 parts", (a, b))}
+    )
+    details = " ".join(vm.build_rows(res, None)[0].details)
+    assert "PCBA-DEMO Rev A (pk 22)" in details and "PCBA-DEMO Rev B (pk 23)" in details

@@ -30,6 +30,14 @@ def truncate(text: str, n: int) -> str:
     return text if len(text) <= n else text[: n - 1].rstrip() + "…"
 
 
+def stretch_last_column(lst: wx.ListCtrl, min_width: int = 120) -> None:
+    """Give the last column of a report list all the width the others leave free."""
+    n = lst.GetColumnCount()
+    used = sum(lst.GetColumnWidth(i) for i in range(n - 1))
+    free = lst.GetClientSize().width - used
+    lst.SetColumnWidth(n - 1, max(free, px(min_width)))
+
+
 class WrappedText(wx.StaticText):
     """A static text that re-wraps itself to its width (wx wraps only once, at the width it is told)."""
 
@@ -161,6 +169,7 @@ class PartSearchBox(wx.Panel):
         placeholder: str,
         list_rows: int = 6,
         show_empty_search: bool = True,
+        always_show_list: bool = False,
         what: str = "parts",
     ) -> None:
         """Build the field and the (initially hidden) list."""
@@ -170,6 +179,7 @@ class PartSearchBox(wx.Panel):
         self._on_pick = on_pick
         self._what = what
         self._show_empty = show_empty_search
+        self._always = always_show_list  # dialogs: keep the list (empty) so the layout never jumps
         self._generation = 0
         self._results: list[PartInfo] = []
         self._list_rows = list_rows
@@ -193,8 +203,12 @@ class PartSearchBox(wx.Panel):
         sizer.Add(self.status, 0, wx.TOP | wx.LEFT, px(4))
         sizer.Add(self.list, 0, wx.EXPAND | wx.TOP, px(2))
         self.SetSizer(sizer)
-        self.list.Hide()
-        self.status.Hide()
+        if always_show_list:
+            self.status.SetLabel(" ")
+        else:
+            self.list.Hide()
+            self.status.Hide()
+        self.list.Bind(wx.EVT_SIZE, self._on_list_size)
 
         self._timer = wx.Timer(self)
         self.Bind(wx.EVT_TIMER, self._on_timer, self._timer)
@@ -278,7 +292,7 @@ class PartSearchBox(wx.Panel):
         self._results = list(results)
         self.list.DeleteAllItems()
         if not results:
-            self.list.Hide()
+            self._hide_list()
             self._show_status(f"No {self._what} match “{text}”." if text else f"No {self._what} found.")
             self._relayout()
             return
@@ -286,10 +300,11 @@ class PartSearchBox(wx.Panel):
             idx = self.list.InsertItem(self.list.GetItemCount(), p.ipn or "—")
             self.list.SetItem(idx, 1, p.name)
             self.list.SetItem(idx, 2, p.revision)
-            self.list.SetItem(idx, 3, truncate(p.description, 70))
+            self.list.SetItem(idx, 3, truncate(p.description, 200))
         # Only as tall as the answer (at most ``list_rows`` rows plus the header): no empty area.
-        shown = min(len(results), self._list_rows)
-        self.list.SetMinSize((-1, self._row_h * shown + px(34)))
+        if not self._always:
+            shown = min(len(results), self._list_rows)
+            self.list.SetMinSize((-1, self._row_h * shown + px(34)))
         self.list.Select(0)
         self.list.Show()
         self._show_status(
@@ -302,9 +317,21 @@ class PartSearchBox(wx.Panel):
         """Show a failed search under the field (the banner is for the main flow)."""
         if gen != self._generation or not self:
             return
-        self.list.Hide()
+        self._hide_list()
         self._show_status(f"Search failed: {exc}", error=True)
         self._relayout()
+
+    def _hide_list(self) -> None:
+        """Hide the result list (dialogs keep it, emptied, so the layout does not jump)."""
+        if self._always:
+            self.list.DeleteAllItems()
+        else:
+            self.list.Hide()
+
+    def _on_list_size(self, event: wx.SizeEvent) -> None:
+        """Let the Description column take the width that is left."""
+        event.Skip()
+        wx.CallAfter(lambda: stretch_last_column(self.list) if self else None)
 
     def _show_status(self, text: str, error: bool = False) -> None:
         """Set the small line under the field."""
@@ -315,8 +342,11 @@ class PartSearchBox(wx.Panel):
 
     def _close_list(self) -> None:
         """Hide the list and the status line."""
-        self.list.Hide()
-        self.status.Hide()
+        self._hide_list()
+        if self._always:
+            self.status.SetLabel(" ")
+        else:
+            self.status.Hide()
         self._last_query = None
         self._relayout()
 

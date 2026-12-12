@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from ..bom_model import compress_refs, plain_refs
 from ..diff import BomDiff, DiffEntry, DiffKind
 from ..inventree_api import AuthError, ConnectionFailed, InvenTreeError
-from ..models import BomLine, BomResult, PartInfo, UnmatchedLine, natural_key
+from ..models import BoardPart, BomLine, BomResult, PartInfo, UnmatchedLine, natural_key
 from ..sync import csv_safe
 
 MINUS = "−"  # a real minus sign: lines up with the plus in "+5 added, -1 removed"
@@ -28,12 +28,15 @@ class RowKind(enum.Enum):
     LINE = "line"  # a board line matched to an InvenTree part
     UNMATCHED = "unmatched"  # board parts without an InvenTree part
     REMOVED = "removed"  # a server line the board does not have
+    UNCHECKED = "unchecked"  # board parts listed without any InvenTree lookup (server problem)
 
 
 class RowStatus(enum.Enum):
     """Status of a table row; the value is the text shown in the first column."""
 
-    SAME = "✓ Same"
+    READY = "✓ Ready"  # matched, but no assembly BOM to compare with yet
+    SAME = "\u2713 Same"
+    UNCHECKED = "? Not checked"
     ADDED = "+ Added"
     CHANGED = "~ Changed"
     REMOVED = f"{MINUS} Removed"
@@ -50,7 +53,9 @@ _STATUS_ORDER = [
     RowStatus.CHANGED,
     RowStatus.ADDED,
     RowStatus.REMOVED,
+    RowStatus.READY,
     RowStatus.SAME,
+    RowStatus.UNCHECKED,
 ]
 
 COLUMNS = ["Status", "IPN", "Name", "Qty", "References", "Value", "Footprint", "Note"]
@@ -132,7 +137,7 @@ def _line_row(line: BomLine, entry: DiffEntry | None, compress: bool) -> Display
         details.append(f"Board value / footprint: {line.value or '-'} / {line.footprint or '-'}")
     status = RowStatus.SAME
     if entry is None:
-        status = RowStatus.WARNING if line.warnings else RowStatus.SAME
+        status = RowStatus.WARNING if line.warnings else RowStatus.READY
     elif entry.kind is DiffKind.ERROR:
         status = RowStatus.ERROR
         details.append(f"Error: {entry.message}")
@@ -192,6 +197,17 @@ def _unmatched_row(u: UnmatchedLine, compress: bool) -> DisplayRow:
         note=u.reason,
         details=(
             f"Not uploaded: {u.reason}.",
+            *(
+                [
+                    "Could be: "
+                    + "; ".join(
+                        f"{c.ipn} Rev {c.revision} (pk {c.pk})" if c.revision else f"{c.ipn} (pk {c.pk})"
+                        for c in u.candidates
+                    )
+                ]
+                if u.candidates
+                else []
+            ),
             f"Board ID: {u.key or '(none)'}",
             f"Designators ({u.quantity}): {', '.join(u.refs)}",
             f"Board value / footprint: {u.value or '-'} / {u.footprint or '-'}",
@@ -243,6 +259,45 @@ def build_rows(result: BomResult | None, diff: BomDiff | None, compress: bool = 
     rows += [_unmatched_row(u, compress) for u in result.unmatched]
     if diff is not None:
         rows += [_removed_row(e) for e in diff.removed if e.server is not None]
+    return rows
+
+
+def unchecked_rows(
+    parts: list[BoardPart], id_field: str, include_dnp: bool = False, compress: bool = False
+) -> list[DisplayRow]:
+    """Board parts grouped by their ID field, for when InvenTree could not be asked (no lookup was made)."""
+    wanted = id_field.strip().lower()
+    groups: dict[tuple[str, str], list[BoardPart]] = {}
+    for p in parts:
+        if p.exclude_from_bom or not p.in_schematic or (p.dnp and not include_dnp):
+            continue
+        key = next((v.strip() for n, v in p.fields.items() if n.strip().lower() == wanted and v.strip()), "")
+        groups.setdefault((key, "" if key else f"{p.value} | {p.footprint}"), []).append(p)
+    rows = []
+    for (key, _fallback), members in groups.items():
+        refs = sorted((m.ref for m in members), key=natural_key)
+        values = sorted({m.value for m in members if m.value})
+        prints = sorted({m.footprint for m in members if m.footprint})
+        rows.append(
+            DisplayRow(
+                kind=RowKind.UNCHECKED,
+                status=RowStatus.UNCHECKED,
+                ipn=key or "\u2014",
+                name="",
+                qty=_qty_text(len(refs)),
+                refs=_refs_text(refs, compress),
+                value=", ".join(values),
+                footprint=", ".join(prints),
+                note="not looked up in InvenTree",
+                details=(
+                    "These board parts were not compared with InvenTree because of the problem shown above.",
+                    f"Designators ({len(refs)}): {', '.join(refs)}",
+                ),
+                first_ref=refs[0],
+                qty_sort=float(len(refs)),
+            )
+        )
+    rows.sort(key=lambda r: natural_key(r.first_ref))
     return rows
 
 

@@ -9,7 +9,7 @@ import wx
 from ..models import PartInfo
 from ..sync import StepStatus, UploadReport
 from .dpi import px
-from .widgets import PartSearchBox, WrappedText
+from .widgets import PartSearchBox, WrappedText, stretch_last_column
 from .worker import Runner
 
 
@@ -28,7 +28,6 @@ class LinkDialog(wx.Dialog):
         super().__init__(
             parent,
             title="Link part",
-            size=(px(820), px(520)),
             style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
         )
         self.chosen: PartInfo | None = None
@@ -50,11 +49,12 @@ class LinkDialog(wx.Dialog):
             get_search_fn,
             self._picked,
             "Search InvenTree components…",
-            list_rows=9,
+            list_rows=5,
             show_empty_search=False,
+            always_show_list=True,
             what="components",
         )
-        sizer.Add(self.box, 1, wx.ALL | wx.EXPAND, px(12))
+        sizer.Add(self.box, 0, wx.ALL | wx.EXPAND, px(12))
         note = wx.StaticText(
             self, label="The link is used for this upload only; nothing is written back to KiCad."
         )
@@ -67,7 +67,9 @@ class LinkDialog(wx.Dialog):
         btns.AddButton(wx.Button(self, wx.ID_CANCEL))
         btns.Realize()
         sizer.Add(btns, 0, wx.ALL | wx.ALIGN_RIGHT, px(12))
-        self.SetSizer(sizer)
+        # Size to the content (the result list has a fixed number of rows), a bit wider than its minimum.
+        self.SetSizerAndFit(sizer)
+        self.SetSize((max(self.GetSize().width, px(800)), self.GetSize().height))
         self.box.list.Bind(
             wx.EVT_LIST_ITEM_SELECTED, lambda _e: self.ok.Enable(self.box.selected_part() is not None)
         )
@@ -136,7 +138,7 @@ class ReportDialog(wx.Dialog):
         super().__init__(
             parent,
             title="Upload report",
-            size=(px(900), px(560)),
+            size=(px(1000), px(680)),
             style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
         )
         self.report = report
@@ -171,7 +173,7 @@ class ReportDialog(wx.Dialog):
         self.list = wx.ListCtrl(self, style=wx.LC_REPORT | wx.LC_SINGLE_SEL | wx.BORDER_SIMPLE)
         for i, (title, w) in enumerate(
             (
-                ("Result", px(110)),
+                ("Result", px(130)),
                 ("Action", px(70)),
                 ("Part / board part", px(280)),
                 ("Qty", px(50)),
@@ -190,14 +192,23 @@ class ReportDialog(wx.Dialog):
                 self.list.SetItemTextColour(idx, wx.Colour(170, 30, 40))
             elif s.status is StepStatus.NOT_DONE:
                 self.list.SetItemTextColour(idx, wx.Colour(120, 120, 120))
-        for text in report.unchanged:
-            idx = self.list.InsertItem(self.list.GetItemCount(), "unchanged")
-            self.list.SetItem(idx, 2, text)
-            self.list.SetItemTextColour(idx, wx.Colour(96, 96, 96))
-        for text in report.skipped:
-            idx = self.list.InsertItem(self.list.GetItemCount(), "not uploaded")
-            self.list.SetItem(idx, 2, text)
-            self.list.SetItemTextColour(idx, wx.Colour(150, 90, 0))
+        # Groups after the uploaded lines, each under a heading row; a skipped entry reads
+        # "refs (id): reason", so the board part goes into the Part column and the reason into Message.
+        if report.unchanged:
+            self._heading_row(f"Unchanged ({len(report.unchanged)})")
+            for text in report.unchanged:
+                idx = self.list.InsertItem(self.list.GetItemCount(), "unchanged")
+                self.list.SetItem(idx, 2, text)
+                self.list.SetItemTextColour(idx, wx.Colour(96, 96, 96))
+        if report.skipped:
+            self._heading_row(f"Not uploaded ({len(report.skipped)})")
+            for text in report.skipped:
+                what, _sep, why = text.partition(": ")
+                idx = self.list.InsertItem(self.list.GetItemCount(), "not uploaded")
+                self.list.SetItem(idx, 2, what)
+                self.list.SetItem(idx, 5, why)
+                self.list.SetItemTextColour(idx, wx.Colour(150, 90, 0))
+        self.list.Bind(wx.EVT_SIZE, lambda e: (e.Skip(), wx.CallAfter(self._fit_columns)))
         sizer.Add(self.list, 1, wx.ALL | wx.EXPAND, px(12))
 
         btns = wx.BoxSizer(wx.HORIZONTAL)
@@ -219,6 +230,18 @@ class ReportDialog(wx.Dialog):
         sizer.Add(btns, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM | wx.EXPAND, px(12))
         self.SetSizer(sizer)
         self.SetEscapeId(wx.ID_CLOSE)
+        wx.CallAfter(self._fit_columns)
+
+    def _heading_row(self, text: str) -> None:
+        """Add a bold grey row that starts a group of the report."""
+        idx = self.list.InsertItem(self.list.GetItemCount(), text)
+        self.list.SetItemFont(idx, self.list.GetFont().Bold())
+        self.list.SetItemBackgroundColour(idx, wx.Colour("#EEF0F3"))
+
+    def _fit_columns(self) -> None:
+        """Fit the Message column to the dialog width (no horizontal scrollbar)."""
+        if self:
+            stretch_last_column(self.list, 200)
 
     def _copy_md(self, _event: wx.CommandEvent) -> None:
         """Put the Markdown report on the clipboard."""

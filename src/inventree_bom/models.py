@@ -57,6 +57,8 @@ class ResolveFailure:
     """Why an ID string could not be turned into exactly one part ("not found", "ambiguous IPN: 2 parts")."""
 
     reason: str
+    # The parts an ambiguous ID could mean (not part of equality: only informative).
+    candidates: tuple[PartInfo, ...] = field(default=(), compare=False)
 
 
 @dataclass(frozen=True)
@@ -125,6 +127,7 @@ class UnmatchedLine:
     refs: list[str]
     value: str = ""
     footprint: str = ""
+    candidates: tuple[PartInfo, ...] = ()  # the parts an ambiguous ID could mean
 
     @property
     def group_id(self) -> str:

@@ -37,6 +37,7 @@ ROW_COLOURS = {
     vm.RowStatus.UNMATCHED: ("#ECECEC", "#A8202F"),
     vm.RowStatus.ERROR: ("#F9D6DA", "#A8202F"),
     vm.RowStatus.WARNING: ("#FFF8E1", "#1B1B1B"),
+    vm.RowStatus.UNCHECKED: ("#F2F2F2", "#707070"),
 }
 
 
@@ -65,7 +66,7 @@ class BomListCtrl(wx.ListCtrl):
         """Create the columns; fill it with :meth:`set_rows`."""
         super().__init__(parent, style=wx.LC_REPORT | wx.LC_VIRTUAL | wx.LC_SINGLE_SEL | wx.BORDER_SIMPLE)
         self.rows: list[vm.DisplayRow] = []
-        widths = [px(w) for w in (104, 150, 200, 60, 180, 100, 190, 200)]
+        widths = [px(w) for w in (104, 150, 200, 60, 180, 100, 190, 220)]
         for i, (title, w) in enumerate(zip(vm.COLUMNS, widths, strict=True)):
             fmt = wx.LIST_FORMAT_RIGHT if title == "Qty" else wx.LIST_FORMAT_LEFT
             self.InsertColumn(i, title, format=fmt, width=w)
@@ -81,6 +82,7 @@ class BomListCtrl(wx.ListCtrl):
         """Replace the rows and repaint."""
         self.rows = rows
         self.SetItemCount(len(rows))
+        self.fit_columns()
         self.Refresh()
 
     def OnGetItemText(self, item: int, col: int) -> str:  # noqa: N802 - wx virtual-list hook
@@ -102,12 +104,23 @@ class BomListCtrl(wx.ListCtrl):
             c.SetText(title + mark)
             self.SetColumn(i, c)
 
-    def fit_last_column(self) -> None:
-        """Let the Note column take the width that is left."""
-        used = sum(self.GetColumnWidth(i) for i in range(self.GetColumnCount() - 1))
-        free = self.GetClientSize().width - used - 4
-        if free > 140:
-            self.SetColumnWidth(self.GetColumnCount() - 1, free)
+    # Upper limits (DIP) of the content-sized columns; Note takes the rest of the width.
+    _CAPS = (130, 170, 200, 70, 200, 110, 210)
+
+    def fit_columns(self) -> None:
+        """Size every column but the last to its content (up to a cap); Note fills the free width."""
+        pad = px(18)
+        used = 0
+        for col, cap in enumerate(self._CAPS):
+            texts = [vm.COLUMNS[col] + "  \u25b2"] + [
+                self.OnGetItemText(i, col) for i in range(len(self.rows))
+            ]
+            width = max(self.GetTextExtent(t).width for t in texts) + pad
+            width = min(width, px(cap))
+            self.SetColumnWidth(col, width)
+            used += width
+        free = self.GetClientSize().width - used
+        self.SetColumnWidth(len(self._CAPS), max(free, px(200)))
 
 
 class MainFrame(wx.Frame):
@@ -345,6 +358,10 @@ class MainFrame(wx.Frame):
         log.warning("error shown in the banner: %r", exc)
         self.loading = ""
         self.error = vm.classify_error(exc)
+        if self.result is None and self.parts_read:
+            # InvenTree could not be asked: still show what the board holds, grouped by the ID field.
+            s = self.settings
+            self.all_rows = vm.unchecked_rows(self.parts, s.id_field, s.include_dnp, s.compress_references)
         self._update_view()
 
     def _on_unexpected(self, exc: BaseException) -> None:
@@ -695,6 +712,8 @@ class MainFrame(wx.Frame):
 
     def _update_chips(self) -> None:
         """Summary line and the three filter toggles with their counts."""
+        if self.filter_mode is vm.FilterMode.CHANGES and self.diff is None:
+            self.filter_mode = vm.FilterMode.ALL
         self.summary.SetLabel(vm.summary_text(self.result, len(self.parts)))
         counts = {
             vm.FilterMode.ALL: len(self.all_rows),
@@ -704,7 +723,8 @@ class MainFrame(wx.Frame):
         for mode, btn in self.filter_btns.items():
             btn.SetLabel(f"{mode.value} ({counts[mode]})")
             btn.SetValue(mode is self.filter_mode)
-            btn.Enable(bool(self.all_rows))
+            # "Changes" means a comparison with an assembly's BOM: not available without one.
+            btn.Enable(bool(self.all_rows) and (mode is not vm.FilterMode.CHANGES or self.diff is not None))
 
     def _update_empty(self) -> None:
         """Swap the table for a message when there is nothing to list."""
@@ -834,7 +854,7 @@ class MainFrame(wx.Frame):
     def _fit_columns(self) -> None:
         """Fit the last column (guarded: the window may be gone)."""
         if not self._closed and self:
-            self.list.fit_last_column()
+            self.list.fit_columns()
 
     def link_selected(self) -> None:
         """Open the link dialog for the selected unmatched row (needs the setting on)."""

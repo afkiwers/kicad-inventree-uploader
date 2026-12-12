@@ -153,7 +153,10 @@ def build_lines(
             if link is not None:
                 target, manual = link, True
             else:
-                g = unmatched.setdefault(group_id, {"key": key, "reason": reason, "parts": []})
+                cands = target.candidates if isinstance(target, ResolveFailure) else ()
+                g = unmatched.setdefault(
+                    group_id, {"key": key, "reason": reason, "parts": [], "candidates": cands}
+                )
                 g["parts"].append(p)
                 continue
         g = matched.setdefault(target.pk, {"part": target, "keys": [], "parts": [], "manual": False})
@@ -198,6 +201,7 @@ def build_lines(
             UnmatchedLine(
                 key=g["key"],
                 reason=g["reason"],
+                candidates=g["candidates"],
                 refs=sorted((m.ref for m in members), key=natural_key),
                 value=", ".join(values),
                 footprint=", ".join(footprints),

@@ -329,6 +329,7 @@ def test_resolve_mixed():
     assert out["99999"] == ResolveFailure("not found")
     assert out["nope"] == ResolveFailure("not found")
     assert out["PCBA-DEMO"] == ResolveFailure("ambiguous IPN: 2 parts")
+    assert len(out["PCBA-DEMO"].candidates) == 2  # the window names them
     assert out["OLD"].pk == 3 and not out["OLD"].active  # inactive is still returned
     assert out["DUP"].pk == 30  # exactly one active
     assert out["12345"].pk == 50  # numeric key: no pk 12345, falls back to the IPN

@@ -191,3 +191,11 @@ def test_partinfo_from_api_and_label():
     assert p.label == "PCBA-DEMO · PCBA Demo Board · Rev A" and p.assembly and p.description == ""
     bare = PartInfo.from_api({"pk": 5, "name": "x", "IPN": None})
     assert bare.label == "x" and bare.ipn == ""
+
+
+def test_ambiguous_failure_carries_candidates_to_the_unmatched_line():
+    a, b = part(22, "PCBA-DEMO", revision="A"), part(23, "PCBA-DEMO", revision="B")
+    res = build_lines(
+        [bp("U1", pn="PCBA-DEMO")], "PN", {"PCBA-DEMO": ResolveFailure("ambiguous IPN: 2 parts", (a, b))}
+    )
+    assert res.unmatched[0].candidates == (a, b)

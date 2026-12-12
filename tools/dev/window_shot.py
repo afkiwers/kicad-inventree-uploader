@@ -301,6 +301,13 @@ def state_diff(s: Session) -> None:
             break
     pump(0.5)
     s.shot("diff")
+    for i, r in enumerate(f.view_rows):
+        if r.ipn == "PCBA-DEMO":
+            f.list.Select(i)
+            f.list.EnsureVisible(i)
+            break
+    pump(0.5)
+    s.shot("diff-ambiguous")
 
 
 def state_link(s: Session) -> None:

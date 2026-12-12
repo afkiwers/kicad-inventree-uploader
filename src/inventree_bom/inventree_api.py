@@ -354,7 +354,7 @@ class InvenTreeClient:
         active = [p for p in pool if p.active]
         if len(active) == 1:
             return active[0]
-        return ResolveFailure(f"ambiguous IPN: {len(pool)} parts")
+        return ResolveFailure(f"ambiguous IPN: {len(pool)} parts", tuple(pool))
 
     def _fetch_by_ipn(self, ipns: list[str]) -> dict[str, list[PartInfo]]:
         """Fetch parts per lower-cased IPN in short-URL batches (one request per IPN as fallback)."""

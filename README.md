@@ -17,22 +17,36 @@ Contents: [Install](#install) | [First-time setup](#first-time-setup) | [How it 
 
 ## Install
 
-1. KiCad 10 with the API enabled: **Preferences > Plugins > Enable KiCad API**.
-2. Copy the plugin into KiCad's plugin folder (for now from a checkout):
+KiCad 10 with the API enabled first: **Preferences > Plugins > Enable KiCad API**.
 
-   ```sh
-   python tools/install_plugin.py --dry-run   # show what would be copied
-   python tools/install_plugin.py             # copy
-   python tools/install_plugin.py --uninstall
-   ```
+**Recommended: from the plugin repository.** In KiCad open **Plugin and Content Manager > Manage...**, press **+**
+and add the repository URL
 
-   The target is `<Documents>/KiCad/10.0/plugins/inventree-bom/` (the Documents folder may be redirected, for
-   example to OneDrive; the script finds it). You can also copy the `plugin/` folder and `src/inventree_bom/`
-   there by hand, as the script does.
-3. Restart the PCB editor. On the first run KiCad builds the plugin's own virtual environment from
-   `plugin/requirements.txt` (kicad-python, wxPython, requests, keyring). This needs internet access and can take
-   a few minutes; the toolbar button appears afterwards. The toolbar then has an **Upload BOM to InvenTree**
-   button (PCB editor only).
+```
+https://afkiwers.github.io/kicad-plugins/repository.json
+```
+
+then install **InvenTree BOM Uploader** from the list. KiCad offers new releases as updates.
+
+**Alternative: from a file.** Download `inventree-bom-<version>-pcm.zip` from the
+[latest release](https://github.com/afkiwers/kicad-inventree-uploader/releases/latest) and use
+**Plugin and Content Manager > Install from File...**.
+
+**Developers: from a checkout.**
+
+```sh
+python tools/install_plugin.py --dry-run   # show what would be copied
+python tools/install_plugin.py             # copy
+python tools/install_plugin.py --uninstall
+```
+
+The target is `<Documents>/KiCad/10.0/plugins/inventree-bom/` (the Documents folder may be redirected, for
+example to OneDrive; the script finds it). Do not use it together with the package from the manager: the toolbar
+would show the button twice.
+
+After any of these, restart the PCB editor. On the first run KiCad builds the plugin's own virtual environment from
+`plugin/requirements.txt` (kicad-python, wxPython, requests, keyring). This needs internet access and can take
+a few minutes; the toolbar then has an **Upload BOM to InvenTree** button (PCB editor only).
 
 ## First-time setup
 
@@ -302,6 +316,18 @@ py -3.13 -m venv .venv
 - `tools/dev/make_demo_board.py [FOLDER]` writes a small KiCad 10 project (default `out/live_demo/`) whose
   `InvenTree` fields match the dev server's seed, for a live test in KiCad.
 - Code must stay Python 3.11 compatible (KiCad bundles 3.11).
+
+## Releasing
+
+1. Bump `version` in `pyproject.toml` and commit it.
+2. Publish a GitHub release tagged `vX.Y.Z` (the same number). The **Release package** workflow builds
+   `inventree-bom-X.Y.Z-pcm.zip` with `tools/make_pcm_package.py`, writes its `.pcm.json` entry and attaches both to
+   the release (run it again from the Actions tab with the tag if needed).
+3. The shared plugin repository collects the entry. If the Actions secret `PLUGINS_DISPATCH_TOKEN` is set (a token
+   that may dispatch events to `afkiwers/kicad-plugins`), the workflow tells it at once; otherwise the site picks the
+   release up at its daily run or a manual run.
+
+Local build: `python tools/make_pcm_package.py [--working-tree]` writes `out/dist/inventree-bom-<version>-pcm.zip`.
 
 ## License
 

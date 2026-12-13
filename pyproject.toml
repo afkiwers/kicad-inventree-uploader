@@ -41,3 +41,5 @@ ignore = ["D203", "D213", "D105", "D107"]
 # GUI callbacks and dev tools are documented as descriptions ("The Cancel button: ...") rather than commands.
 "src/inventree_bom/ui/*" = ["D401"]
 "tools/dev/*" = ["D401"]
+# The packaging tools are copied from a sibling project's style: long lines and summary-less docstrings.
+"tools/make_pcm_*.py" = ["E501", "D205", "D209", "D401"]

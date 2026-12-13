@@ -1,0 +1,78 @@
+# On every published GitHub release: build the KiCad Plugin and Content Manager package with the tag as its version,
+# write its *.pcm.json entry (the download URL, SHA-256 and sizes) and attach both to the release. The shared KiCad
+# repository (afkiwers/kicad-plugins, one URL for all of the author's plugins:
+# https://afkiwers.github.io/kicad-plugins/repository.json) collects the entries from the releases.
+#
+# The last step tells that repository that a release is out (a repository_dispatch event), so it collects the entry
+# at once. It needs the optional Actions secret PLUGINS_DISPATCH_TOKEN and is skipped without it (the shared site
+# then refreshes at its daily run). See "Releasing" in README.md.
+
+name: Release package
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The release tag to build and attach again"
+        required: true
+
+permissions:
+  contents: write          # attach the package to the release
+
+concurrency:
+  group: release-package
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      # job level, so the dispatch step's `if` can see it (secrets cannot be tested in `if` directly)
+      PLUGINS_DISPATCH_TOKEN: ${{ secrets.PLUGINS_DISPATCH_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - name: Install the packaging tools' libraries
+        run: python -m pip install pillow
+
+      - name: No private key in the repository
+        run: git ls-files -z | xargs -0 python tools/make_pcm_repository.py check-no-key
+
+      - name: Build the package
+        # the tag is the version (v0.1.0 -> 0.1.0); the build stops when it is not major.minor.patch
+        run: python tools/make_pcm_package.py --version "$TAG" --out dist
+
+      - name: No private key in the package
+        run: python tools/make_pcm_repository.py check-no-key dist
+
+      - name: Attach the package and its entry to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          zip=$(ls dist/inventree-bom-*-pcm.zip)
+          name=$(basename "$zip")
+          python tools/make_pcm_repository.py entry "$zip" \
+            "https://github.com/${{ github.repository }}/releases/download/$TAG/$name" "dist/$name.pcm.json"
+          gh release upload "$TAG" dist/* --clobber --repo "${{ github.repository }}"
+
+      - name: Tell the shared KiCad repository
+        # runs after the entry .pcm.json is on the release; only when the optional secret is set (job-level env).
+        # continue-on-error: a failed notification must never fail the release: the shared site also rebuilds daily.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.PLUGINS_DISPATCH_TOKEN }}
+        if: env.PLUGINS_DISPATCH_TOKEN != ''
+        run: |
+          gh api repos/afkiwers/kicad-plugins/dispatches -f event_type=plugin-released \
+            -f "client_payload[repo]=${{ github.repository }}"

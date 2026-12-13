@@ -26,7 +26,7 @@ from .dialogs import ConfirmOverwriteDialog, LinkDialog, ReportDialog
 from .dpi import clamp_to_display, px
 from .icons import set_window_icon
 from .settings_panel import SETTINGS_SAVE_LOCK, SettingsPanel
-from .tabbook import HUE_BOM, HUE_CHANGE, HUE_OPEN, HUE_SETTINGS, TabBook
+from .tabbook import HUE_BOM, HUE_CHANGE, HUE_OPEN, HUE_SETTINGS, HelpIcon, TabBook
 from .widgets import Badge, BannerPanel, PartSearchBox
 from .worker import Runner
 
@@ -197,7 +197,7 @@ class MainFrame(wx.Frame):
         return f"InvenTree BOM Upload — {name}"
 
     def _build(self) -> None:
-        """Create the top bar (Help), the notebook with the BOM and Settings pages and the F1 shortcut."""
+        """Create the tab row (tabs, Help icon), the notebook with the BOM and Settings pages and F1."""
         self.notebook = TabBook(self)
         self.bom_page = wx.Panel(self.notebook)
         self.settings_page = SettingsPanel(
@@ -206,16 +206,9 @@ class MainFrame(wx.Frame):
         self.notebook.AddPage(self.bom_page, "BOM", hue=HUE_BOM)
         self.notebook.AddPage(self.settings_page, "Settings", hue=HUE_SETTINGS)
         self._build_bom_page()
-        # The top bar: the Help button on the right (F1 does the same).
-        bar = wx.Panel(self)
-        bar_sizer = wx.BoxSizer(wx.HORIZONTAL)
-        bar_sizer.AddStretchSpacer(1)
-        self.help_btn = wx.Button(bar, label="Help")
-        self.help_btn.SetToolTip("Open the help at the page you are on (F1).")
+        # The Help icon ends the tab row (F1 does the same).
+        self.help_btn = HelpIcon(self)
         self.help_btn.Bind(wx.EVT_BUTTON, lambda _e: self.on_help())
-        bar_sizer.Add(self.help_btn, 0, wx.ALL, px(6))
-        bar.SetSizer(bar_sizer)
-        self.top_bar = bar
         self._help_id = wx.NewIdRef()
         self.Bind(wx.EVT_MENU, lambda _e: self.on_help(), id=self._help_id)
         # Ctrl+PgUp / Ctrl+PgDn and Ctrl+Tab / Ctrl+Shift+Tab: the tab before / after, as with native tabs.
@@ -234,8 +227,11 @@ class MainFrame(wx.Frame):
             )
         )
         sizer = wx.BoxSizer(wx.VERTICAL)
-        sizer.Add(bar, 0, wx.EXPAND)
-        sizer.Add(self.notebook.strip, 0, wx.EXPAND)
+        # One row: the strip takes the width, the Help icon sits at its right end (same band and height).
+        self.tab_row = wx.BoxSizer(wx.HORIZONTAL)
+        self.tab_row.Add(self.notebook.strip, 1, wx.EXPAND)
+        self.tab_row.Add(self.help_btn, 0, wx.EXPAND)
+        sizer.Add(self.tab_row, 0, wx.EXPAND)
         sizer.Add(self.notebook, 1, wx.EXPAND)
         self.SetSizer(sizer)
 
@@ -1442,7 +1438,7 @@ class MainFrame(wx.Frame):
     # -- help -------------------------------------------------------------------------------------------
 
     def on_help(self) -> None:
-        """The Help button / F1: the help at the topic of the page shown (BOM or Settings)."""
+        """The Help icon / F1: the help at the topic of the page shown (BOM or Settings)."""
         from .help import topic_of
 
         self.show_help(topic_of(self.notebook.GetPageText(self.notebook.GetSelection())))

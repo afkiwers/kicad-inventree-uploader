@@ -175,3 +175,47 @@ def test_badge_states_and_colours(app):  # noqa: F811
     assert best.width > best.height > 0
     frame.Close()
     pump(seconds=0.1)
+
+
+# -- the Help icon at the right end of the tab row ----------------------------------------------------------
+
+
+def test_help_icon_sits_in_the_tab_row_and_no_top_bar_is_left(app):  # noqa: F811
+    frame = make_frame()
+    assert pump(lambda: frame.idle and not frame.loading)
+    frame.Layout()
+    icon, strip = frame.help_btn, frame.notebook.strip
+    assert not hasattr(frame, "top_bar")
+    assert icon.GetParent() is strip.GetParent() is frame  # one row: same parent
+    ir, sr = icon.GetRect(), strip.GetRect()
+    assert sr.y == 0 and ir.y == 0, "the window starts directly with the tab row"
+    assert ir.height == sr.height  # same band, so vertically aligned
+    last_x, last_w = strip.tab_rects()[-1]
+    assert ir.x >= sr.x + last_x + last_w, "right of the last tab"
+    assert ir.x + ir.width == frame.GetClientSize().width  # at the window's right end
+    assert frame.notebook.GetRect().y == sr.y + sr.height  # the pages start right under the row
+    circle = icon.circle_rect()
+    tab_mid = (strip.FromDIP(strip.TOP) + sr.height - strip.FromDIP(strip.BAR)) / 2
+    assert abs(circle.y + circle.height / 2 - tab_mid) <= 1  # centred on the tabs
+    frame.Close()
+    pump(seconds=0.1)
+
+
+def test_help_icon_is_a_named_focusable_tooltipped_button(app, monkeypatch):  # noqa: F811
+    frame = make_frame()
+    assert pump(lambda: frame.idle and not frame.loading)
+    icon = frame.help_btn
+    assert icon.GetName() == "Help" and icon.AcceptsFocus()
+    assert icon.GetToolTipText() == "Help (F1)"
+    calls: list[str] = []
+    monkeypatch.setattr(frame, "show_help", lambda topic, anchor="": calls.append(topic))
+    click(icon)
+    assert calls == ["workflow"]  # the BOM page
+    frame.notebook.SetSelection(1)
+    press_key(icon, wx.WXK_SPACE)
+    press_key(icon, wx.WXK_RETURN)
+    assert calls == ["workflow", "settings", "settings"]
+    press_key(icon, wx.WXK_ESCAPE)  # other keys do nothing
+    assert len(calls) == 3
+    frame.Close()
+    pump(seconds=0.1)

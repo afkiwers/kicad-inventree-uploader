@@ -1,6 +1,6 @@
 """The plugin's help window (the text is ``help.html`` next to this file).
 
-It opens at the topic of the page shown (the top bar's Help button, F1) or at the setting an (i) button
+It opens at the topic of the page shown (the ? icon right of the tabs, F1) or at the setting an (i) button
 belongs to. Links within the page jump to their section; others open in the web browser.
 
 Two ways to show it. Where a browser engine is available (``wx.html2.WebView``: Edge WebView2 on Windows,

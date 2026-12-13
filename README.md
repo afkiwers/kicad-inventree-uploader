@@ -278,7 +278,7 @@ Parts, categories and stock are never created or changed: only BOM lines of the 
 
 ## Built-in help
 
-The **Help** button (or F1) opens the help window, and the (i) buttons next to the settings jump to the matching
+The round **?** icon at the right of the tabs (or F1) opens the help window, and the (i) buttons next to the settings jump to the matching
 paragraph. It explains each part of the window in more detail, has a search box, and covers the settings, the
 security notes, troubleshooting and the limitations.
 

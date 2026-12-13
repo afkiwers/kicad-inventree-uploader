@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kicad-inventree-bom"
-version = "0.1.0"
+version = "0.2.0"
 description = "KiCad 10 plugin that uploads a board's BOM to an InvenTree server"
 readme = "README.md"
 requires-python = ">=3.11"

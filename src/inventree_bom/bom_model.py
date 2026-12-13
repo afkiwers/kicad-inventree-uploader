@@ -101,12 +101,15 @@ def build_lines(
     *,
     include_dnp: bool = False,
     manual_links: dict[str, PartInfo] | None = None,
+    force_include: frozenset[str] = frozenset(),
 ) -> BomResult:
     """Group the board's parts into BOM lines.
 
     ``id_field`` names the footprint field holding the InvenTree ID (pk or IPN); ``resolved`` maps each ID
     string found on the board to a part or a failure (:meth:`InvenTreeClient.resolve`). ``manual_links``
     maps an :attr:`UnmatchedLine.group_id` to a part the user chose by search; such a group counts as matched.
+    ``force_include`` names designators of parts that would be skipped (excluded, DNP, not in the schematic)
+    but are taken like any other part for this run; they are listed in :attr:`BomResult.forced`.
 
     Always skipped: parts excluded from the BOM and parts not in the schematic. DNP parts are skipped unless
     ``include_dnp``. Matched parts are grouped by InvenTree part (two IDs naming one part merge).
@@ -114,18 +117,32 @@ def build_lines(
     manual_links = manual_links or {}
     wanted = id_field.strip().lower()
     skipped: list[SkippedPart] = []
+    forced: list[SkippedPart] = []
     warnings: list[str] = []
     errors: list[str] = []
     # Candidates: (part, key) after the skip rules.
     kept: list[tuple[BoardPart, str]] = []
     seen_refs: dict[str, int] = {}
     for p in parts:
-        if p.exclude_from_bom:
-            skipped.append(SkippedPart(p.ref, "excluded from BOM", p.value, p.footprint))
-        elif not p.in_schematic:
-            skipped.append(SkippedPart(p.ref, "not in schematic", p.value, p.footprint))
-        elif p.dnp and not include_dnp:
-            skipped.append(SkippedPart(p.ref, "DNP (do not populate)", p.value, p.footprint))
+        if p.exclude_from_bom or not p.in_schematic or (p.dnp and not include_dnp):
+            if p.exclude_from_bom:
+                reason = "excluded from BOM"
+            elif not p.in_schematic:
+                reason = "not in schematic"
+            else:
+                reason = "DNP (do not populate)"
+            # The ID is kept (and its part, when it resolved) so the window can say what a skipped part is.
+            key = _field_value(p, wanted)
+            found = resolved.get(key) if key else None
+            entry = SkippedPart(
+                p.ref, reason, p.value, p.footprint, key, found if isinstance(found, PartInfo) else None
+            )
+            if p.ref in force_include:
+                forced.append(entry)
+                kept.append((p, key))
+                seen_refs[p.ref] = seen_refs.get(p.ref, 0) + 1
+            else:
+                skipped.append(entry)
         else:
             kept.append((p, _field_value(p, wanted)))
             seen_refs[p.ref] = seen_refs.get(p.ref, 0) + 1
@@ -216,7 +233,12 @@ def build_lines(
         )
     unmatched_lines.sort(key=lambda u: natural_key(u.refs[0]))
     return BomResult(
-        lines=lines, unmatched=unmatched_lines, skipped=skipped, warnings=warnings, errors=errors
+        lines=lines,
+        unmatched=unmatched_lines,
+        skipped=skipped,
+        forced=forced,
+        warnings=warnings,
+        errors=errors,
     )
 
 

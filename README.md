@@ -80,6 +80,12 @@ Settings:
 - **Link unmatched parts by search**: lets you pick a part by hand for a board part that did not match
   (see [Unmatched parts](#unmatched-parts)). Off by default.
 - **Include DNP parts**: parts marked Do Not Populate are part of the BOM when this is on. Off by default.
+  The four upload options (link, include DNP, compress, validate) apply and are saved the moment you tick them;
+  the address, token, ID field and connection settings need **Save settings**, and the page says *Unsaved
+  changes* (with a banner on the BOM page) until you do.
+
+  ![Unsaved Settings edits: the hint next to Save settings](docs/img/settings-unsaved.png)
+  ![The BOM page's banner while Settings has unsaved edits](docs/img/unsaved-banner.png)
 - **Compress references**: writes runs of three or more designators as a range (`R1-R4`) instead of
   `R1, R2, R3, R4`.
 - **Validate BOM after upload**: marks the BOM as validated in InvenTree once every line went through.
@@ -100,7 +106,18 @@ number of footprints, references = their designators). Skipped, and listed in th
 - footprints that exist only on the board (**not in schematic**),
 - **DNP** footprints, unless "Include DNP parts" is on.
 
-The line above the table summarises it: parts on board, BOM lines, unmatched, DNP, excluded.
+The line above the table summarises it: parts on board, BOM lines, unmatched, DNP, excluded. The **Skipped**
+filter lists every one of those parts, dimmed, with its reason and how to get it into the BOM. When a *Removed*
+server line is really a skipped part (say a shield can marked "Exclude from BOM"), its Note says
+*on the board as SH1 but excluded from BOM*. **Right-click** a skipped row (or such a Removed line, or press the menu
+key / Shift+F10) and choose *Include in this upload anyway*: the part counts for this upload only, KiCad is not
+changed, and *Don't include* takes it out again. Unmatched rows offer *Link part…*, any row *Copy reference*.
+
+![The Skipped filter: every board part left out of the BOM, with its reason and how to include it](docs/img/skipped.png)
+
+![A Removed line explained by an excluded board part; its context menu offers Include U2 anyway](docs/img/context-menu.png)
+
+![The details of that Removed line: why, and how to keep it](docs/img/removed-explained.png)
 **Refresh from board** reads KiCad again after you changed the board or schematic.
 
 ### 2. IDs are resolved against InvenTree
@@ -151,7 +168,8 @@ A yellow banner says the assembly already has a BOM, and every row is compared w
 - **Removed** (red): a server line whose part is not on the board.
 - **Unchanged** (white): same quantity and designators; it is not touched.
 
-The filters **All**, **Problems** and **Changes** (everything that an upload would write) narrow the table. Click
+The filters **All**, **Problems**, **Changes** (everything that an upload would write) and **Skipped** narrow
+the table. Click
 a row to see all designators and what exactly would change; the **Changes** view below has a removed line
 selected.
 

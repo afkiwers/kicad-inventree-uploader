@@ -66,6 +66,8 @@ class UploadReport:
         default_factory=list
     )  # board parts not uploaded (unmatched, DNP, ...), with reason
     kept: list[str] = field(default_factory=list)  # server lines left alone on purpose (add-and-update mode)
+    # Board parts the user put into this upload by hand ("SH1: included manually though excluded ...").
+    included: list[str] = field(default_factory=list)
     cancelled: bool = False
     validated: bool | None = None  # None: not requested / not attempted
     validate_message: str = ""
@@ -141,6 +143,8 @@ class UploadReport:
             )
         if self.unchanged:
             lines += ["## Unchanged", ""] + [f"- {_md(u)}" for u in self.unchanged] + [""]
+        if self.included:
+            lines += ["## Included manually", ""] + [f"- {_md(u)}" for u in self.included] + [""]
         if self.skipped:
             lines += ["## Not uploaded", ""] + [f"- {_md(u)}" for u in self.skipped] + [""]
         return "\n".join(lines)
@@ -154,6 +158,7 @@ class UploadReport:
             [s.action, s.label, f"{s.quantity:g}", s.reference, s.status.value, s.message] for s in self.steps
         ]
         rows += [["none", u, "", "", "unchanged", ""] for u in self.unchanged]
+        rows += [["none", u, "", "", "included manually", ""] for u in self.included]
         rows += [["none", u, "", "", "skipped", ""] for u in self.skipped]
         rows += [["none", u, "", "", "kept", ""] for u in self.kept]
         for row in rows:
@@ -180,6 +185,20 @@ def skipped_from(result: BomResult | None) -> list[str]:
     return out
 
 
+_IN_KICAD = {
+    "dnp": "marked DNP in KiCad",
+    "excluded": "excluded from BOM in KiCad",
+    "not_in_schematic": "not in the schematic in KiCad",
+}
+
+
+def included_from(result: BomResult | None) -> list[str]:
+    """Readable lines for the parts included by hand: ``SH1: included manually though excluded ...``."""
+    if result is None:
+        return []
+    return [f"{s.ref}: included manually though {_IN_KICAD[s.cause]}" for s in result.forced]
+
+
 def apply(
     client: BomWriter,
     target_pk: int,
@@ -199,7 +218,12 @@ def apply(
     called after each step. A changed line sends only the fields that differ, so its note and flags survive.
     The BOM is validated only when ``validate`` is set, nothing failed and the run was not cancelled.
     """
-    report = UploadReport(target=target_label, skipped=skipped_from(bom_result), kept=list(diff.kept))
+    report = UploadReport(
+        target=target_label,
+        skipped=skipped_from(bom_result),
+        kept=list(diff.kept),
+        included=included_from(bom_result),
+    )
     report.unchanged = [e.label for e in diff.unchanged]
     plan: list[tuple[str, DiffEntry]] = (
         [("update", e) for e in diff.changed]

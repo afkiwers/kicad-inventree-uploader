@@ -2,8 +2,9 @@
 
     .venv/Scripts/python tools/dev/window_shot.py --states diff,report --out out/shots
 
-States: settings, first-run, search, empty-target, diff, problems, changes, link, confirm, report, error,
-help (``--states all`` runs them all). ``--dark``: the system's dark appearance. ``help`` needs no server:
+States: settings, first-run, search, empty-target, diff, problems, changes, skipped, removed-explained,
+included, context-menu, unsaved, link, confirm, report, error, help (``--states all`` runs them all).
+``--dark``: the system's dark appearance. ``help`` needs no server:
 it saves the help window in both modes (modern browser view and the classic wx.html fallback)
 and both themes as help-<mode>-<theme>.png.
 Safety: the settings live in a TEMPORARY folder (INVENTREE_BOM_CONFIG_DIR), the token of
@@ -58,6 +59,11 @@ ALL_STATES = [
     "diff",
     "problems",
     "changes",
+    "skipped",
+    "removed-explained",
+    "included",
+    "context-menu",
+    "unsaved",
     "link",
     "confirm",
     "report",
@@ -361,6 +367,77 @@ def state_changes(s: Session) -> None:
     s.shot("changes")
 
 
+def state_skipped(s: Session) -> None:
+    """The Skipped filter: every board part left out of the BOM with its reason, an excluded one selected."""
+    f = s.open(target=22)
+    f._set_filter(vm.FilterMode.SKIPPED)
+    pump(0.4)
+    _select_row(f, lambda r: r.first_ref == "U2")
+    s.shot("skipped")
+
+
+def state_removed_explained(s: Session) -> None:
+    """A Removed line whose part is on the board but excluded: the Note and the details say so."""
+    f = s.open(target=22)
+    f._set_filter(vm.FilterMode.CHANGES)
+    pump(0.4)
+    _select_row(f, lambda r: r.status.name == "REMOVED" and bool(r.include_refs))
+    s.shot("removed-explained")
+
+
+def state_included(s: Session) -> None:
+    """The excluded part included by hand: the Removed line is gone, the line is marked + included."""
+    f = s.open(target=22)
+    f.include_parts(["U2"])
+    pump(0.4)
+    _select_row(f, lambda r: bool(r.undo_refs) and r.kind is vm.RowKind.LINE)
+    s.shot("included")
+
+
+def state_context_menu(s: Session) -> None:
+    """The right-click menu on a Removed line that an excluded part explains (a screen grab: a popup)."""
+    from PIL import ImageGrab
+
+    f = s.open(target=22)
+    f._set_filter(vm.FilterMode.CHANGES)
+    pump(0.4)
+    _select_row(f, lambda r: r.status.name == "REMOVED" and bool(r.include_refs))
+    pump(0.3)
+
+    def grab() -> None:
+        """Photograph the screen with the menu open, then close the menu with Escape."""
+        rect = f.GetScreenRect()
+        img = ImageGrab.grab(bbox=(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height))
+        path = s.out / "context-menu.png"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        img.save(path)
+        print("saved", path)
+        user32 = ctypes.windll.user32
+        user32.keybd_event(0x1B, 0, 0, 0)
+        user32.keybd_event(0x1B, 0, 2, 0)
+
+    wx.CallLater(900, grab)
+    f.list.SetFocus()
+    ev = wx.ContextMenuEvent(wx.wxEVT_CONTEXT_MENU, f.list.GetId(), wx.DefaultPosition)
+    f.list.GetEventHandler().ProcessEvent(ev)
+    pump(0.3)
+
+
+def state_unsaved(s: Session) -> None:
+    """Unsaved Settings edits: the hint next to Save settings and the banner on the BOM page."""
+    f = s.open(target=22)
+    sp = f.settings_page
+    sp.timeout.SetValue(45)
+    sp.url.ChangeValue(s.url.replace("127.0.0.1", "localhost"))
+    sp.update_dirty()
+    f.notebook.SetSelection(1)
+    pump(0.6)
+    s.shot("settings-unsaved")
+    f.notebook.SetSelection(0)
+    pump(0.6)
+    s.shot("unsaved-banner")
+
+
 def state_link(s: Session) -> None:
     """Linking on: the link dialog for an unmatched row, then the row after linking."""
     f = s.open(target=22, link_unmatched_by_search=True)
@@ -620,6 +697,11 @@ STATES = {
     "diff": state_diff,
     "problems": state_problems,
     "changes": state_changes,
+    "skipped": state_skipped,
+    "removed-explained": state_removed_explained,
+    "included": state_included,
+    "context-menu": state_context_menu,
+    "unsaved": state_unsaved,
     "link": state_link,
     "confirm": state_confirm,
     "report": state_report,

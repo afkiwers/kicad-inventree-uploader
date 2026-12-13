@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from ..bom_model import compress_refs, plain_refs, ref_set
 from ..diff import BomDiff, DiffEntry, DiffKind
 from ..inventree_api import AuthError, ConnectionFailed, InvalidServerURL, InvenTreeError, normalize_base_url
-from ..models import BoardPart, BomLine, BomResult, PartInfo, UnmatchedLine, natural_key
+from ..models import BoardPart, BomLine, BomResult, PartInfo, SkippedPart, UnmatchedLine, natural_key
 from ..sync import csv_safe
 
 MINUS = "−"  # a real minus sign: lines up with the plus in "+5 added, -1 removed"
@@ -29,6 +29,9 @@ class RowKind(enum.Enum):
     UNMATCHED = "unmatched"  # board parts without an InvenTree part
     REMOVED = "removed"  # a server line the board does not have
     UNCHECKED = "unchecked"  # board parts listed without any InvenTree lookup (server problem)
+    SKIPPED = (
+        "skipped"  # a board part left out of the BOM (DNP, excluded, board-only): only in the Skipped view
+    )
 
 
 class RowStatus(enum.Enum):
@@ -37,6 +40,7 @@ class RowStatus(enum.Enum):
     READY = "✓ Ready"  # matched, but no assembly BOM to compare with yet
     SAME = "\u2713 Same"
     UNCHECKED = "? Not checked"
+    SKIPPED = "○ Skipped"
     ADDED = "+ Added"
     CHANGED = "~ Changed"
     REMOVED = f"{MINUS} Removed"
@@ -56,17 +60,19 @@ _STATUS_ORDER = [
     RowStatus.READY,
     RowStatus.SAME,
     RowStatus.UNCHECKED,
+    RowStatus.SKIPPED,
 ]
 
 COLUMNS = ["Status", "IPN", "Name", "Qty", "References", "Value", "Footprint", "Note"]
 
 
 class FilterMode(enum.Enum):
-    """The three toggles above the table."""
+    """The toggles above the table."""
 
     ALL = "All"
     PROBLEMS = "Problems"
     CHANGES = "Changes"
+    SKIPPED = "Skipped"
 
 
 @dataclass(frozen=True)
@@ -89,6 +95,8 @@ class DisplayRow:
     first_ref: str = ""
     qty_sort: float = 0.0
     part_pk: int | None = None  # the InvenTree part of a matched line
+    include_refs: tuple[str, ...] = ()  # skipped board parts a right-click can put into this upload
+    undo_refs: tuple[str, ...] = ()  # parts included by hand that a right-click can take out again
 
     @property
     def status_text(self) -> str:
@@ -96,6 +104,8 @@ class DisplayRow:
         text = self.status.value
         if self.linked:
             text += " · linked"
+        if self.undo_refs:
+            text += " · +included"
         if self.has_warning and self.status not in (RowStatus.WARNING, RowStatus.ERROR, RowStatus.UNMATCHED):
             text += " ⚠"
         return text
@@ -104,6 +114,11 @@ class DisplayRow:
     def is_problem(self) -> bool:
         """True for rows the "Problems" filter keeps."""
         return self.has_warning or self.status in (RowStatus.WARNING, RowStatus.UNMATCHED, RowStatus.ERROR)
+
+    @property
+    def is_skipped(self) -> bool:
+        """True for rows the "Skipped" filter keeps: left-out board parts and the unmatched groups."""
+        return self.kind in (RowKind.SKIPPED, RowKind.UNMATCHED)
 
     @property
     def is_change(self) -> bool:
@@ -121,10 +136,19 @@ def _refs_text(refs: Iterable[str], compress: bool) -> str:
     return compress_refs(refs) if compress else plain_refs(refs)
 
 
-def _line_row(line: BomLine, entry: DiffEntry | None, compress: bool) -> DisplayRow:
-    """Row for a matched board line, coloured by its diff entry (None when no target is chosen yet)."""
+def _line_row(
+    line: BomLine,
+    entry: DiffEntry | None,
+    compress: bool,
+    forced: dict[str, SkippedPart] | None = None,
+) -> DisplayRow:
+    """Row for a matched board line, coloured by its diff entry (None when no target is chosen yet).
+
+    ``forced`` maps the designators the user included by hand to what KiCad says about them.
+    """
     part = line.part
     assert part is not None
+    inc = [r for r in line.refs if forced and r in forced]
     refs = _refs_text(line.refs, compress)
     qty = _qty_text(line.quantity)
     note = entry.server.note if entry is not None and entry.server is not None else ""
@@ -167,8 +191,16 @@ def _line_row(line: BomLine, entry: DiffEntry | None, compress: bool) -> Display
         details.append(f"⚠ {w}")
     if line.linked_manually:
         details.append("The part was linked by hand for this upload (not written back to KiCad).")
+    if inc:
+        what = ", ".join(f"{r} ({_CAUSE_KICAD[forced[r].cause]})" for r in inc)  # type: ignore[index]
+        details.append(
+            f"Included manually for this upload: {what}. KiCad is not changed. Right-click the row and "
+            "choose Don't include to take it out again."
+        )
     if not note and line.warnings:
         note = "; ".join(line.warnings)
+    if not note and inc:
+        note = f"+ included manually: {', '.join(inc)}"
     return DisplayRow(
         kind=RowKind.LINE,
         status=status,
@@ -185,6 +217,7 @@ def _line_row(line: BomLine, entry: DiffEntry | None, compress: bool) -> Display
         first_ref=line.refs[0] if line.refs else "",
         qty_sort=float(line.quantity),
         part_pk=part.pk,
+        undo_refs=tuple(inc),
     )
 
 
@@ -223,13 +256,109 @@ def _unmatched_row(u: UnmatchedLine, compress: bool) -> DisplayRow:
     )
 
 
-def _removed_row(entry: DiffEntry) -> DisplayRow:
-    """Row for a server line the board does not have (Overwrite deletes it)."""
+# The same causes as KiCad words them (report, confirmation, details).
+_CAUSE_KICAD = {
+    "dnp": "marked DNP in KiCad",
+    "excluded": "excluded from BOM in KiCad",
+    "not_in_schematic": "not in the schematic in KiCad",
+}
+
+_CAUSE_PHRASE = {
+    "dnp": "DNP",
+    "excluded": "excluded from BOM",
+    "not_in_schematic": "not in the schematic",
+}
+
+# What to do about a skipped board part (the details box of its row and of the Removed line it explains).
+_CAUSE_FIX = {
+    "excluded": "Excluded from BOM in KiCad: clear 'Exclude from bill of materials' on the symbol, "
+    "then Refresh from board.",
+    "dnp": "DNP: tick Include DNP parts in Settings (it applies at once) or clear 'Do not populate' on the "
+    "symbol and Refresh from board.",
+    "not_in_schematic": "Not in the schematic (board only): add the symbol to the schematic and update the "
+    "board from it, then Refresh from board.",
+}
+
+_NO_FIELD_FIX = (
+    "Fill the footprint's InvenTree ID field in KiCad (Symbol Properties) with the part's IPN or ID, "
+    "then Refresh from board."
+)
+
+
+@dataclass(frozen=True)
+class RemovedExplanation:
+    """Why a server-only line is not really "not on the board": the board part that stands for it."""
+
+    text: str  # one short sentence for the Note column and the confirmation
+    fix: str  # what to do about it
+    include_refs: tuple[str, ...] = ()  # the skipped parts that would make the line match (right-click)
+
+
+def explain_removed(entry: DiffEntry, skipped: Iterable[SkippedPart]) -> RemovedExplanation | None:
+    """Say so when a Removed server line belongs to a skipped board part, else None.
+
+    A skipped part belongs to the line when its InvenTree ID resolved to the line's part, or when its
+    designator is one the line lists. Examples: ``on the board as SH1 but excluded from BOM``,
+    ``SH1 on the board has no InvenTree ID field``.
+    """
+    s = entry.server
+    if s is None:
+        return None
+    line_refs = ref_set(s.reference)
+    by_part = [p for p in skipped if p.part is not None and p.part.pk == entry.sub_part]
+    by_ref = [p for p in skipped if p.ref in line_refs and p not in by_part]
+    if not by_part and not by_ref:
+        return None
+    sentences: list[str] = []
+    fixes: list[str] = []
+    if by_part:
+        refs = ", ".join(sorted((p.ref for p in by_part), key=natural_key))
+        causes = {p.cause for p in by_part}
+        if len(causes) == 1:
+            sentences.append(f"on the board as {refs} but {_CAUSE_PHRASE[next(iter(causes))]}")
+        else:
+            each = ", ".join(f"{p.ref} ({_CAUSE_PHRASE[p.cause]})" for p in by_part)
+            sentences.append(f"on the board as {each}, none of them in the BOM")
+        fixes += [_CAUSE_FIX[c] for c in sorted(causes)]
+    for p in by_ref:
+        if not p.key:
+            sentences.append(f"{p.ref} on the board has no InvenTree ID field")
+            fixes.append(_NO_FIELD_FIX)
+        else:
+            sentences.append(
+                f"{p.ref} on the board is {_CAUSE_PHRASE[p.cause]} and its ID {p.key} is another part"
+            )
+        fixes.append(_CAUSE_FIX[p.cause])
+    return RemovedExplanation(
+        "; ".join(sentences),
+        " ".join(dict.fromkeys(fixes)),
+        tuple(sorted((p.ref for p in by_part), key=natural_key)),
+    )
+
+
+def _removed_row(entry: DiffEntry, why: RemovedExplanation | None = None) -> DisplayRow:
+    """Row for a server line the board does not have (Overwrite deletes it); ``why``: a skipped part is it."""
     s = entry.server
     assert s is not None
     detail = entry.part
     refs = s.reference
     first = refs.split(",")[0].strip() if refs else ""
+    details = [
+        f"On the server only: {why.text if why else (entry.message or 'not on the board')}. "
+        "Overwrite deletes "
+        "this line (unless you choose to keep existing lines in the confirmation).",
+        f"Part: {entry.label}",
+        f"Server quantity {_qty_text(s.quantity)}, references: {refs or '(none)'}",
+        f"Server note: {s.note}" if s.note else "No note on the line.",
+    ]
+    if why is not None:
+        details.insert(1, f"How to keep it: {why.fix}")
+        if why.include_refs:
+            details.insert(
+                2,
+                f"Or right-click this line and choose Include {', '.join(why.include_refs)} anyway "
+                "(this upload only; KiCad is not changed).",
+            )
     return DisplayRow(
         kind=RowKind.REMOVED,
         status=RowStatus.REMOVED,
@@ -239,17 +368,80 @@ def _removed_row(entry: DiffEntry) -> DisplayRow:
         refs=refs,
         value="",
         footprint="",
-        note=s.note or entry.message,
-        details=(
-            f"On the server only: {entry.message or 'not on the board'}. Overwrite deletes this line "
-            "(unless you choose to keep existing lines in the confirmation).",
-            f"Part: {entry.label}",
-            f"Server quantity {_qty_text(s.quantity)}, references: {refs or '(none)'}",
-            f"Server note: {s.note}" if s.note else "No note on the line.",
-        ),
+        note=why.text if why else (s.note or entry.message),
+        details=tuple(details),
         first_ref=first,
         qty_sort=float(s.quantity),
+        include_refs=why.include_refs if why else (),
     )
+
+
+def _skipped_row(p: SkippedPart, included: bool = False) -> DisplayRow:
+    """Row for one board part that is not in the BOM (or put into this upload by hand, ``included``)."""
+    ipn = p.part.ipn if p.part is not None else p.key
+    if included:
+        head = [
+            f"Included manually for this upload although it is {_CAUSE_KICAD[p.cause]}. "
+            "KiCad is not changed.",
+            "Right-click the row and choose Don't include to take it out again.",
+        ]
+    else:
+        head = [
+            f"Not in the BOM: {p.reason}.",
+            _CAUSE_FIX[p.cause],
+            "Or right-click the row and choose Include in this upload anyway (this upload only; KiCad is "
+            "not changed).",
+        ]
+    details = [
+        *head,
+        f"Designator: {p.ref}",
+        f"Board value / footprint: {p.value or '-'} / {p.footprint or '-'}",
+        (
+            f"InvenTree ID: {p.key}" + (f" ({p.part.label}, part {p.part.pk})" if p.part is not None else "")
+            if p.key
+            else "InvenTree ID: (none)"
+        ),
+    ]
+    return DisplayRow(
+        kind=RowKind.SKIPPED,
+        status=RowStatus.SKIPPED,
+        ipn=ipn or "\u2014",
+        name=p.part.name if p.part is not None else "",
+        qty="1",
+        refs=p.ref,
+        value=p.value,
+        footprint=p.footprint,
+        note=f"+ included manually ({_CAUSE_KICAD[p.cause]})" if included else p.reason,
+        details=tuple(details),
+        first_ref=p.ref,
+        qty_sort=1.0,
+        part_pk=p.part.pk if p.part is not None else None,
+        include_refs=() if included else (p.ref,),
+        undo_refs=(p.ref,) if included else (),
+    )
+
+
+def skipped_rows(result: BomResult | None) -> list[DisplayRow]:
+    """One row per board part left out of the BOM (DNP, excluded, board-only), sorted by designator."""
+    if result is None:
+        return []
+    rows = [_skipped_row(p) for p in result.skipped] + [_skipped_row(p, True) for p in result.forced]
+    return sorted(rows, key=lambda r: natural_key(r.first_ref))
+
+
+def removed_explanations(
+    diff: BomDiff | None, skipped: Iterable[SkippedPart]
+) -> dict[int, RemovedExplanation]:
+    """The explanations of the Removed lines of ``diff``, keyed by the server line's pk."""
+    if diff is None:
+        return {}
+    skipped = list(skipped)
+    out: dict[int, RemovedExplanation] = {}
+    for e in diff.removed:
+        why = explain_removed(e, skipped) if e.server is not None else None
+        if why is not None and e.server is not None:
+            out[e.server.pk] = why
+    return out
 
 
 def build_rows(result: BomResult | None, diff: BomDiff | None, compress: bool = False) -> list[DisplayRow]:
@@ -261,10 +453,12 @@ def build_rows(result: BomResult | None, diff: BomDiff | None, compress: bool = 
         for entry in diff.added + diff.changed + diff.unchanged + diff.errors:
             if entry.board is not None:
                 by_line[id(entry.board)] = entry
-    rows = [_line_row(ln, by_line.get(id(ln)), compress) for ln in result.lines]
+    forced = {p.ref: p for p in result.forced}
+    rows = [_line_row(ln, by_line.get(id(ln)), compress, forced) for ln in result.lines]
     rows += [_unmatched_row(u, compress) for u in result.unmatched]
     if diff is not None:
-        rows += [_removed_row(e) for e in diff.removed if e.server is not None]
+        why = removed_explanations(diff, result.skipped)
+        rows += [_removed_row(e, why.get(e.server.pk)) for e in diff.removed if e.server is not None]
     return rows
 
 
@@ -310,10 +504,12 @@ def unchecked_rows(
 def filter_rows(rows: list[DisplayRow], mode: FilterMode) -> list[DisplayRow]:
     """Keep what the chosen toggle shows."""
     if mode is FilterMode.PROBLEMS:
-        return [r for r in rows if r.is_problem]
+        return [r for r in rows if r.is_problem and r.kind is not RowKind.SKIPPED]
     if mode is FilterMode.CHANGES:
         return [r for r in rows if r.is_change]
-    return list(rows)
+    if mode is FilterMode.SKIPPED:
+        return [r for r in rows if r.is_skipped]
+    return [r for r in rows if r.kind is not RowKind.SKIPPED]
 
 
 def sort_rows(rows: list[DisplayRow], column: int, descending: bool = False) -> list[DisplayRow]:
@@ -373,13 +569,21 @@ def ref_change_text(server_refs: str, board_refs: Iterable[str]) -> str:
     return ", ".join(pieces)
 
 
-def confirm_lines(diff: BomDiff) -> list[str]:
+def confirm_lines(
+    diff: BomDiff, skipped: Iterable[SkippedPart] = (), forced: Iterable[SkippedPart] = ()
+) -> list[str]:
     """The lines of the confirmation list: what is deleted and changed first, then what is added.
 
     A changed line says what changes: the quantity ``2 → 3`` when it differs and the designators that come and
-    go (``+R5, −R2``) when the set differs.
+    go (``+R5, −R2``) when the set differs. A removed line that a skipped board part stands for says so.
     """
-    lines = [f"{MINUS} {e.label}  (was {e.server.quantity:g})" for e in diff.removed if e.server]
+    why = removed_explanations(diff, skipped)
+    lines = [
+        f"{MINUS} {e.label}  (was {e.server.quantity:g})"
+        + (f" \u2014 {why[e.server.pk].text}" if e.server.pk in why else "")
+        for e in diff.removed
+        if e.server
+    ]
     for e in diff.changed:
         bits = []
         if e.server is not None and "quantity" in e.changed_fields:
@@ -390,7 +594,69 @@ def confirm_lines(diff: BomDiff) -> list[str]:
         lines.append(f"~ {e.label}  " + ";  ".join(bits))
     lines += [f"+ {e.label}  ×{e.quantity:g}" for e in diff.added]
     lines += [f"= kept: {k}" for k in diff.kept]
+    by_cause: dict[str, list[str]] = {}
+    for p in forced:
+        by_cause.setdefault(p.cause, []).append(p.ref)
+    for cause, refs in by_cause.items():
+        lines.append(
+            f"! included manually, {_CAUSE_KICAD[cause]}: {', '.join(sorted(refs, key=natural_key))}"
+        )
     return lines
+
+
+@dataclass(frozen=True)
+class MenuAction:
+    """One entry of the table's context menu; ``hint`` is the help line (why it is off, what it does)."""
+
+    action: str  # "include" | "undo" | "link" | "copy"
+    label: str
+    enabled: bool = True
+    hint: str = ""
+
+
+def context_actions(rows: list[DisplayRow], link_enabled: bool) -> list[MenuAction]:
+    """The context menu for the selected ``rows`` (empty for none).
+
+    Skipped rows and Removed lines that a skipped part explains can be included in this upload; parts included
+    by hand can be taken out again; one unmatched row can be linked (when the link setting is on); any row's
+    designators can be copied.
+    """
+    if not rows:
+        return []
+    out: list[MenuAction] = []
+    inc = sorted({r for row in rows for r in row.include_refs}, key=natural_key)
+    undo = sorted({r for row in rows for r in row.undo_refs}, key=natural_key)
+    if inc:
+        if all(row.kind is RowKind.REMOVED for row in rows):
+            label = f"Include {', '.join(inc)} anyway"
+        elif len(inc) == 1:
+            label = "Include in this upload anyway"
+        else:
+            label = f"Include {len(inc)} parts in this upload anyway"
+        out.append(
+            MenuAction("include", label, hint="Take the part into this upload only; KiCad is not changed.")
+        )
+    if undo:
+        out.append(MenuAction("undo", f"Don't include {', '.join(undo)}", hint="Leave it out again."))
+    if len(rows) == 1 and rows[0].kind is RowKind.UNMATCHED:
+        out.append(
+            MenuAction(
+                "link",
+                "Link part\u2026",
+                link_enabled,
+                "Pick the InvenTree part for this board line."
+                if link_enabled
+                else "Turn on \u201cLink unmatched parts by search\u201d in Settings first.",
+            )
+        )
+    out.append(
+        MenuAction(
+            "copy",
+            "Copy references" if len(rows) > 1 or "," in rows[0].refs else "Copy reference",
+            hint="Copy the designators to the clipboard.",
+        )
+    )
+    return out
 
 
 @dataclass(frozen=True)
@@ -401,9 +667,17 @@ class ConfirmPlan:
     lines: list[str]
 
 
-def confirm_plan(diff: BomDiff, unmatched_parts: int) -> ConfirmPlan:
-    """Counts sentence and list lines of the confirmation for ``diff``."""
-    return ConfirmPlan(change_summary(diff, unmatched_parts), confirm_lines(diff))
+def confirm_plan(
+    diff: BomDiff,
+    unmatched_parts: int,
+    skipped: Iterable[SkippedPart] = (),
+    forced: Iterable[SkippedPart] = (),
+) -> ConfirmPlan:
+    """Counts sentence and list lines of the confirmation for ``diff``.
+
+    ``skipped`` explains removed lines, ``forced`` lists the parts included by hand.
+    """
+    return ConfirmPlan(change_summary(diff, unmatched_parts), confirm_lines(diff, skipped, forced))
 
 
 def confirm_warning(result: BomResult | None, diff: BomDiff) -> tuple[str, list[str]]:
@@ -509,12 +783,14 @@ def banner_for(
     notice: str = "",
     warnings: tuple[str, ...] = (),
     unmatched_parts: int = 0,
+    explained_removed: int = 0,
 ) -> Banner | None:
     """Decide the banner: errors first, then set-up hints, then what the existing BOM means.
 
     ``block`` is a reason the upload cannot happen (see :func:`blocking_problem`), ``notice`` a one-off
     message
-    such as "the BOM changed meanwhile", ``warnings`` the board's non-blocking warnings.
+    such as "the BOM changed meanwhile", ``warnings`` the board's non-blocking warnings and
+    ``explained_removed`` the number of Removed lines whose part is on the board but skipped.
     """
     if error is not None:
         if error.kind == "auth":
@@ -561,6 +837,12 @@ def banner_for(
             "skipped, "
             f"so {diff.at_risk} server line{'s' if diff.at_risk != 1 else ''} would be removed or reduced: "
             "the confirmation lets you keep existing lines."
+        )
+    if explained_removed:
+        text += (
+            f" {explained_removed} removed line{'s are' if explained_removed != 1 else ' is'} on the board "
+            "but "
+            "skipped (DNP, excluded or without an ID): the Note column says why, the Skipped view lists them."
         )
     return Banner("warn", lead + text + tail)
 

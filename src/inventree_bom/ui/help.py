@@ -24,6 +24,8 @@ import wx
 import wx.html
 
 from .. import __version__
+from .dpi import clamp_to_display
+from .icons import set_window_icon
 
 PAGE = Path(__file__).with_name("help.html")
 SHELL = Path(__file__).with_name("help_shell.html")
@@ -254,8 +256,10 @@ class HelpWindow(wx.Frame):
         self, parent: wx.Window, topic: str = "start", anchor: str = "", dark: bool | None = None
     ) -> None:
         """Open over ``parent`` at ``topic`` (or ``anchor`` within it); ``dark`` None follows the system."""
-        super().__init__(parent, title="InvenTree BOM Upload help", size=parent.FromDIP(wx.Size(1080, 780)))
+        size = clamp_to_display(parent.FromDIP(wx.Size(1080, 780)))
+        super().__init__(parent, title="InvenTree BOM Upload help", size=size)
         self._dark = dark
+        set_window_icon(self)
         self.SetBackgroundColour(wx.Colour(palette(dark).bg))
         self.view = None  # the browser engine's view, when there is one
         self.html: wx.html.HtmlWindow | None = None  # wx's simple HTML view otherwise

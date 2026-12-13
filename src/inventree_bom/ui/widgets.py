@@ -487,7 +487,8 @@ def info_button(parent: wx.Window, tip: str, topic: str, anchor: str = "") -> wx
     """
     info = wx.BitmapButton(
         parent,
-        bitmap=wx.ArtProvider.GetBitmap(wx.ART_INFORMATION, wx.ART_BUTTON, parent.FromDIP(wx.Size(16, 16))),
+        # a bundle: wx picks the bitmap for the window's current scaling (crisp, follows monitor moves)
+        bitmap=wx.ArtProvider.GetBitmapBundle(wx.ART_INFORMATION, wx.ART_BUTTON, wx.Size(16, 16)),
         style=wx.BORDER_NONE,
         name=INFO_NAME,
     )

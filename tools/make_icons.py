@@ -1,6 +1,7 @@
 """Generate the plugin's toolbar icons (teal hexagon, BOM list rows, orange upload arrow), light and dark.
 
-Sizes 24 and 48 px. Needs Pillow (dev dependency). Drawn at 8x and downsampled for clean edges.
+Sizes 16, 24, 32 and 48 px (24 and 48: the toolbar; 16 and 32: the title bar and taskbar).
+Needs Pillow (dev dependency). Drawn at 8x and downsampled for clean edges.
 Usage: python tools/make_icons.py
 """
 
@@ -63,7 +64,7 @@ def main() -> None:
     """Write plugin/icons/upload-bom-<theme>-<size>.png for both themes and sizes."""
     OUT.mkdir(parents=True, exist_ok=True)
     for theme, (fill, rim) in THEMES.items():
-        for size in (24, 48):
+        for size in (16, 24, 32, 48):
             path = OUT / f"upload-bom-{theme}-{size}.png"
             draw_icon(size, fill, rim).save(path)
             print("wrote", path)

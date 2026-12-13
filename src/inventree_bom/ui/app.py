@@ -10,6 +10,7 @@ import re
 import sys
 
 from .. import settings as st
+from .dpi import enable_dpi_awareness
 
 LOG_NAME = "plugin.log"
 
@@ -64,15 +65,29 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     return args
 
 
+def _set_app_id() -> None:
+    """Windows: give the process its own taskbar identity (so the taskbar shows the plugin's icon)."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("io.github.afkiwers.inventree-bom")
+    except Exception:  # noqa: BLE001 - cosmetic only
+        pass
+
+
 def plugin_main(argv: list[str]) -> int:
     """Run the plugin window until it is closed; ``argv`` are the arguments KiCad passed."""
     setup_logging()
     log = logging.getLogger("inventree_bom")
     args = parse_args(argv)
+    enable_dpi_awareness()  # again (cheap): a caller other than bom_action.py may not have done it; before wx
     import wx  # imported here: the core must stay importable without wxPython
 
     from .main_frame import MainFrame, StartOptions
 
+    _set_app_id()
     app = wx.App()
     frame = MainFrame(StartOptions(parts_json=args.parts_json, board_name=args.board_name))
     frame.Show()

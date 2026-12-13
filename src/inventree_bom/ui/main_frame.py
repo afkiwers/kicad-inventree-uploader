@@ -22,7 +22,8 @@ from ..models import BoardPart, BomResult, PartInfo, ServerBomItem
 from ..sync import StaleBomError, TargetBlockedError, UploadReport, apply, recheck
 from . import viewmodel as vm
 from .dialogs import ConfirmOverwriteDialog, LinkDialog, ReportDialog
-from .dpi import px
+from .dpi import clamp_to_display, px
+from .icons import set_window_icon
 from .settings_panel import SettingsPanel
 from .widgets import BannerPanel, PartSearchBox
 from .worker import Runner
@@ -172,7 +173,8 @@ class MainFrame(wx.Frame):
 
         pos, size = self._initial_geometry()
         super().__init__(None, title=self._title(), pos=pos, size=size)
-        self.SetMinSize((px(900), px(600)))
+        self.SetMinSize((min(px(900), self.GetSize().width), min(px(600), self.GetSize().height)))
+        set_window_icon(self)
         self._build()
         self.Bind(wx.EVT_CLOSE, self._on_close)
         self.Bind(wx.EVT_WINDOW_DESTROY, self._on_destroy)
@@ -191,7 +193,7 @@ class MainFrame(wx.Frame):
         if s.win_x is not None and s.win_y is not None:
             if wx.Display.GetFromPoint(wx.Point(s.win_x + px(40), s.win_y + px(20))) != wx.NOT_FOUND:
                 pos = wx.Point(s.win_x, s.win_y)
-        return pos, size
+        return pos, clamp_to_display(size, pos)
 
     def _title(self) -> str:
         """Window title with the board's file name."""

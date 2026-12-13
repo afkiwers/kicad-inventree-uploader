@@ -25,14 +25,15 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-try:  # real pixels: the same coordinates for the window, the screen DC and the layout
-    ctypes.windll.shcore.SetProcessDpiAwareness(2)
-except (AttributeError, OSError):
-    pass
-
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tests"))
+
+# The same DPI awareness as the plugin itself (before wx): shots are crisp, at the display's real scaling,
+# and their pixel coordinates are the window's, the screen DC's and the layout's.
+from inventree_bom.ui.dpi import enable_dpi_awareness  # noqa: E402
+
+enable_dpi_awareness()
 
 import keyring  # noqa: E402
 import keyring.backend  # noqa: E402

@@ -58,13 +58,19 @@ class SettingsPanel(wx.Panel):
         self._get_settings = get_settings
         self._on_saved = on_saved
         self._busy = False
+        self._token_kind: str | None = None
         s = get_settings()
         # Plain-http addresses the user has agreed to send the token to (remembered per address).
         self._insecure_ok: set[str] = set(s.insecure_confirmed)
 
+        # The form scrolls (a small window or a large display scaling must not hide the lower fields); the
+        # Save bar sits below it, outside the scrolled area, so its buttons are always reachable.
+        self._sc = wx.ScrolledWindow(self, style=wx.VSCROLL)
+        self._sc.SetScrollRate(0, self.FromDIP(16))
+        self.bar = wx.Panel(self)
         outer = wx.BoxSizer(wx.VERTICAL)
         outer.AddSpacer(px(10))
-        self.first_run = BannerPanel(self, lambda _a: None)
+        self.first_run = BannerPanel(self._sc, lambda _a: None)
         outer.Add(self.first_run, 0, wx.EXPAND | wx.ALL, px(12))
 
         body = wx.BoxSizer(wx.VERTICAL)
@@ -72,9 +78,9 @@ class SettingsPanel(wx.Panel):
         grid = wx.FlexGridSizer(0, 2, 8, 12)
         grid.AddGrowableCol(1, 1)
 
-        self.url = wx.TextCtrl(self, value=s.server_url)
+        self.url = wx.TextCtrl(self._sc, value=s.server_url)
         self.url.SetHint("https://inventree.example.com")
-        self.url_warn = wx.StaticText(self, label="")
+        self.url_warn = wx.StaticText(self._sc, label="")
         self.url_warn.SetForegroundColour(ORANGE)
         grid.Add(self._label("Server URL"), 0, wx.ALIGN_CENTER_VERTICAL)
         col = wx.BoxSizer(wx.VERTICAL)
@@ -91,8 +97,8 @@ class SettingsPanel(wx.Panel):
         col.Add(self.url_warn, 0, wx.TOP, px(3))
         grid.Add(col, 1, wx.EXPAND)
 
-        self.token = wx.TextCtrl(self, style=wx.TE_PASSWORD)
-        self.token_status = wx.StaticText(self, label="")
+        self.token = wx.TextCtrl(self._sc, style=wx.TE_PASSWORD)
+        self.token_status = wx.StaticText(self._sc, label="")
         self.token_status.SetForegroundColour(GREY)
         grid.Add(self._label("API token"), 0, wx.ALIGN_CENTER_VERTICAL)
         col = wx.BoxSizer(wx.VERTICAL)
@@ -109,8 +115,8 @@ class SettingsPanel(wx.Panel):
         col.Add(self.token_status, 0, wx.TOP, px(3))
         grid.Add(col, 1, wx.EXPAND)
 
-        self.test_btn = wx.Button(self, label="Test connection")
-        self.test_result = wx.StaticText(self, label="")
+        self.test_btn = wx.Button(self._sc, label="Test connection")
+        self.test_result = wx.StaticText(self._sc, label="")
         grid.Add((0, 0))
         row = wx.BoxSizer(wx.HORIZONTAL)
         row.Add(self.test_btn, 0, wx.ALIGN_CENTER_VERTICAL)
@@ -122,7 +128,7 @@ class SettingsPanel(wx.Panel):
         body.Add(self._heading("Board"), 0, wx.BOTTOM, px(6))
         grid2 = wx.FlexGridSizer(0, 2, 8, 12)
         grid2.AddGrowableCol(1, 1)
-        self.id_field = wx.ComboBox(self, value=s.id_field, choices=[s.id_field] if s.id_field else [])
+        self.id_field = wx.ComboBox(self._sc, value=s.id_field, choices=[s.id_field] if s.id_field else [])
         grid2.Add(self._label("InvenTree ID field"), 0, wx.ALIGN_CENTER_VERTICAL)
         col = wx.BoxSizer(wx.VERTICAL)
         col.Add(
@@ -136,7 +142,7 @@ class SettingsPanel(wx.Panel):
             wx.EXPAND,
         )
         hint = wx.StaticText(
-            self,
+            self._sc,
             label="The footprint field that holds the InvenTree part. A plain number without leading zeros "
             "(42) is taken as the InvenTree part ID (pk); anything else (RES-10K, 0603) as the IPN.",
         )
@@ -187,27 +193,34 @@ class SettingsPanel(wx.Panel):
             ("security", "security-tls"),
         )
         trow = wx.BoxSizer(wx.HORIZONTAL)
-        trow.Add(wx.StaticText(self, label="Timeout (seconds)"), 0, wx.ALIGN_CENTER_VERTICAL)
-        self.timeout = wx.SpinCtrl(self, min=1, max=300, initial=int(s.timeout_s), size=(px(80), -1))
+        trow.Add(wx.StaticText(self._sc, label="Timeout (seconds)"), 0, wx.ALIGN_CENTER_VERTICAL)
+        self.timeout = wx.SpinCtrl(self._sc, min=1, max=300, initial=int(s.timeout_s), size=(px(80), -1))
         trow.Add(self.timeout, 0, wx.LEFT, px(12))
         body.Add(trow, 0, wx.TOP, px(4))
 
-        body.AddSpacer(px(22))
+        body.AddSpacer(px(12))
         brow = wx.BoxSizer(wx.HORIZONTAL)
-        self.save_btn = wx.Button(self, label="Save settings")
+        self.save_btn = wx.Button(self.bar, label="Save settings")
         self.save_btn.SetDefault()
-        self.remove_btn = wx.Button(self, label="Remove stored token")
-        self.save_result = wx.StaticText(self, label="")
+        self.remove_btn = wx.Button(self.bar, label="Remove stored token")
+        self.save_result = wx.StaticText(self.bar, label="")
         brow.Add(self.save_btn, 0, wx.ALIGN_CENTER_VERTICAL)
         brow.Add(self.remove_btn, 0, wx.LEFT | wx.ALIGN_CENTER_VERTICAL, px(8))
         brow.Add(self.save_result, 1, wx.LEFT | wx.ALIGN_CENTER_VERTICAL, px(14))
-        body.Add(brow, 0, wx.EXPAND)
-
         outer.Add(body, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, px(24))
-        self.SetSizer(outer)
+        self._sc.SetSizer(outer)
+        bar_sizer = wx.BoxSizer(wx.VERTICAL)
+        bar_sizer.Add(brow, 0, wx.EXPAND | wx.ALL, px(12))
+        self.bar.SetSizer(bar_sizer)
+        page = wx.BoxSizer(wx.VERTICAL)
+        page.Add(self._sc, 1, wx.EXPAND)
+        page.Add(wx.StaticLine(self), 0, wx.EXPAND)
+        page.Add(self.bar, 0, wx.EXPAND)
+        self.SetSizer(page)
 
         self.url.Bind(wx.EVT_KILL_FOCUS, self._on_url_blur)
         self.url.Bind(wx.EVT_TEXT, lambda _e: self._update_url_warning())
+        self.token.Bind(wx.EVT_TEXT, lambda _e: self._update_token_status())
         self.test_btn.Bind(wx.EVT_BUTTON, self._on_test)
         self.save_btn.Bind(wx.EVT_BUTTON, lambda _e: self._save(False))
         self.remove_btn.Bind(wx.EVT_BUTTON, self._on_remove_token)
@@ -215,11 +228,17 @@ class SettingsPanel(wx.Panel):
         self._update_url_warning()
         self.refresh_token_status()
 
+    def _relayout(self) -> None:
+        """Lay out the form and its scroll range again after a label or a hint changed."""
+        self._sc.Layout()
+        self._sc.FitInside()
+        self.Layout()
+
     # -- small builders ---------------------------------------------------------------------------------
 
     def _heading(self, text: str) -> wx.StaticText:
         """A bold section heading."""
-        label = wx.StaticText(self, label=text)
+        label = wx.StaticText(self._sc, label=text)
         font = label.GetFont().Bold()
         font.SetPointSize(font.GetPointSize() + 1)
         label.SetFont(font)
@@ -227,28 +246,28 @@ class SettingsPanel(wx.Panel):
 
     def _label(self, text: str) -> wx.StaticText:
         """A fixed-width form label."""
-        label = wx.StaticText(self, label=text, size=(px(130), -1))
+        label = wx.StaticText(self._sc, label=text, size=(px(130), -1))
         return label
 
     def _with_info(self, control: wx.Window, tip: str, topic: str, anchor: str) -> wx.BoxSizer:
         """``control`` across a row with an (i) button at its right that opens the help at ``anchor``."""
         row = wx.BoxSizer(wx.HORIZONTAL)
         row.Add(control, 1, wx.ALIGN_CENTER_VERTICAL)
-        row.Add(info_button(self, tip, topic, anchor), 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, px(6))
+        row.Add(info_button(self._sc, tip, topic, anchor), 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, px(6))
         return row
 
     def _check(
         self, sizer: wx.BoxSizer, text: str, value: bool, hint: str, help_at: tuple[str, str] | None = None
     ) -> wx.CheckBox:
         """A checkbox (with an (i) button to the help at ``help_at``) and a grey explanation line under it."""
-        box = wx.CheckBox(self, label=text)
+        box = wx.CheckBox(self._sc, label=text)
         box.SetValue(value)
         row = wx.BoxSizer(wx.HORIZONTAL)
         row.Add(box, 0, wx.ALIGN_CENTER_VERTICAL)
         if help_at is not None:
-            row.Add(info_button(self, hint, *help_at), 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, px(6))
+            row.Add(info_button(self._sc, hint, *help_at), 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, px(6))
         sizer.Add(row, 0, wx.TOP, px(6))
-        h = wx.StaticText(self, label=hint)
+        h = wx.StaticText(self._sc, label=hint)
         h.SetForegroundColour(GREY)
         sizer.Add(h, 0, wx.LEFT, px(22))
         return box
@@ -293,13 +312,25 @@ class SettingsPanel(wx.Panel):
         """Show where the token is kept and put a placeholder into the field instead of the secret."""
         if not self:
             return
-        self.token_status.SetLabel(f"Token: {storage_text(kind)}")
-        self.token_status.SetForegroundColour(
-            GREEN if kind == "keyring" else (ORANGE if kind == "file" else GREY)
-        )
-        self.token.SetHint("•••••• (stored; type to replace)" if kind else "paste the API token here")
+        self._token_kind = kind
+        self._update_token_status()
+        dots = "\u2022" * 6
+        self.token.SetHint(f"{dots} (stored; type to replace)" if kind else "paste the API token here")
         self.remove_btn.Enable(kind is not None)
-        self.Layout()
+        self._relayout()
+
+    def _update_token_status(self) -> None:
+        """Token line: where it is stored, or a hint that typed text is not saved yet."""
+        kind = self._token_kind
+        if self.token.GetValue().strip():
+            self.token_status.SetLabel("Token: not saved yet \u2014 press Save settings")
+            self.token_status.SetForegroundColour(ORANGE)
+        else:
+            self.token_status.SetLabel(f"Token: {storage_text(kind)}")
+            self.token_status.SetForegroundColour(
+                GREEN if kind == "keyring" else (ORANGE if kind == "file" else GREY)
+            )
+        self._relayout()
 
     # -- url --------------------------------------------------------------------------------------------
 
@@ -317,7 +348,7 @@ class SettingsPanel(wx.Panel):
             except ValueError as exc:
                 msg = f"⚠ {exc}"
         self.url_warn.SetLabel(msg)
-        self.Layout()
+        self._relayout()
 
     def _on_url_blur(self, event: wx.FocusEvent) -> None:
         """Tidy the address when the field loses the focus (scheme, case, trailing slash)."""
@@ -426,7 +457,7 @@ class SettingsPanel(wx.Panel):
         """Set the result line next to the Test button."""
         self.test_result.SetForegroundColour(colour)
         self.test_result.SetLabel(text)
-        self.Layout()
+        self._relayout()
 
     # -- save -------------------------------------------------------------------------------------------
 
@@ -523,7 +554,7 @@ class SettingsPanel(wx.Panel):
         """Set the line next to the Save button."""
         self.save_result.SetForegroundColour(colour)
         self.save_result.SetLabel(text)
-        self.Layout()
+        self._relayout()
 
     def _on_remove_token(self, _event: wx.CommandEvent) -> None:
         """Delete the stored token of the typed URL (after asking)."""

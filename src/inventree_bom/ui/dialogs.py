@@ -9,7 +9,8 @@ import wx
 from ..models import PartInfo
 from ..sync import StepStatus, UploadReport
 from . import viewmodel as vm
-from .dpi import px
+from .dpi import clamp_to_display, px
+from .icons import set_window_icon
 from .widgets import PartSearchBox, WrappedText, info_button, stretch_last_column
 from .worker import Runner
 
@@ -31,6 +32,7 @@ class LinkDialog(wx.Dialog):
             title="Link part",
             style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
         )
+        set_window_icon(self)
         self.chosen: PartInfo | None = None
         sizer = wx.BoxSizer(wx.VERTICAL)
         title = wx.StaticText(self, label=heading)
@@ -42,7 +44,7 @@ class LinkDialog(wx.Dialog):
             wx.StaticText(self, label="Search the InvenTree components (IPN, name, description):"),
             0,
             wx.LEFT | wx.RIGHT,
-            12,
+            px(12),
         )
         self.box = PartSearchBox(
             self,
@@ -70,7 +72,7 @@ class LinkDialog(wx.Dialog):
         sizer.Add(btns, 0, wx.ALL | wx.ALIGN_RIGHT, px(12))
         # Size to the content (the result list has a fixed number of rows), a bit wider than its minimum.
         self.SetSizerAndFit(sizer)
-        self.SetSize((max(self.GetSize().width, px(800)), self.GetSize().height))
+        self.SetSize(clamp_to_display(wx.Size(max(self.GetSize().width, px(800)), self.GetSize().height)))
         self.box.list.Bind(
             wx.EVT_LIST_ITEM_SELECTED, lambda _e: self.ok.Enable(self.box.selected_part() is not None)
         )
@@ -115,6 +117,7 @@ class ConfirmOverwriteDialog(wx.Dialog):
     ) -> None:
         """Build the dialog; the checkbox exists only when ``show_keep`` (lines would be removed)."""
         super().__init__(parent, title="Overwrite BOM?", style=wx.DEFAULT_DIALOG_STYLE)
+        set_window_icon(self)
         self._plans = plans
         width = px(540)
         sizer = wx.BoxSizer(wx.VERTICAL)
@@ -208,9 +211,10 @@ class ReportDialog(wx.Dialog):
         super().__init__(
             parent,
             title="Upload report",
-            size=(px(1000), px(680)),
+            size=clamp_to_display(wx.Size(px(1000), px(680))),
             style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
         )
+        set_window_icon(self)
         self.report = report
         self._open = open_in_inventree
         sizer = wx.BoxSizer(wx.VERTICAL)

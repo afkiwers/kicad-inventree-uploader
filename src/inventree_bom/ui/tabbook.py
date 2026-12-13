@@ -310,3 +310,138 @@ class TabStrip(wx.Control):
                     x + inset, top + inset, tw - 2 * inset, bottom - top - 2 * inset, max(r - 3, 2)
                 )
             gc.PopState()
+
+
+class HelpIcon(wx.Control):
+    """The round "?" at the right end of the tab row.
+
+    It paints the same band as :class:`TabStrip` (surface and baseline), so the row looks like one strip, and
+    draws a circle in the Help colour (the BOM tab's blue, as the badges) with a bold "?" inside, with a
+    ``wx.GraphicsContext`` in device pixels (crisp at any scaling). It reacts to the mouse (hover, pressed),
+    takes the keyboard focus (a ring while it has it; Space or Enter press it), shows a tooltip, has the
+    accessible name "Help" and sends ``wx.EVT_BUTTON`` like a ``wx.Button``.
+    """
+
+    SIZE, MARGIN = 26, 8  # DIP: the circle's diameter and the gap to the window's right edge
+
+    def __init__(self, parent: wx.Window, tip: str = "Help (F1)") -> None:
+        """An icon in ``parent`` (the window that holds the tab row) with the tooltip ``tip``."""
+        super().__init__(parent, style=wx.BORDER_NONE | wx.WANTS_CHARS | wx.FULL_REPAINT_ON_RESIZE)
+        self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
+        self.SetName("Help")
+        self.SetLabel("Help")
+        self.SetToolTip(tip)
+        self.SetCursor(wx.Cursor(wx.CURSOR_HAND))
+        self._hover = False
+        self._down = False
+        for evt, fn in (
+            (wx.EVT_PAINT, self._paint),
+            (wx.EVT_ENTER_WINDOW, lambda _e: self._set(hover=True)),
+            (wx.EVT_LEAVE_WINDOW, lambda _e: self._set(hover=False)),
+            (wx.EVT_LEFT_DOWN, self._left_down),
+            (wx.EVT_LEFT_UP, self._left_up),
+            (wx.EVT_MOUSE_CAPTURE_LOST, lambda _e: self._set(down=False)),
+            (wx.EVT_KEY_DOWN, self._key_down),
+            (wx.EVT_KEY_UP, self._key_up),
+            (wx.EVT_SET_FOCUS, lambda _e: self.Refresh()),
+            (wx.EVT_KILL_FOCUS, lambda _e: self.Refresh()),
+        ):
+            self.Bind(evt, fn)
+        self.SetInitialSize()
+
+    def AcceptsFocus(self) -> bool:  # noqa: N802 - wx hook
+        """Tab reaches the icon while it is shown and enabled."""
+        return self.IsShown() and self.IsEnabled()
+
+    def DoGetBestSize(self) -> wx.Size:  # noqa: N802 - wx hook
+        """The circle plus the margin on the right; the height comes from the row (the sizer stretches it)."""
+        return wx.Size(self.FromDIP(self.SIZE + self.MARGIN + 4), self.FromDIP(self.SIZE + 6))
+
+    def _set(self, hover: bool | None = None, down: bool | None = None) -> None:
+        """Change the hover / pressed state and redraw when it changed."""
+        if hover is not None and hover != self._hover:
+            self._hover = hover
+            self.Refresh()
+        if down is not None and down != self._down:
+            self._down = down
+            self.Refresh()
+
+    def _fire(self) -> None:
+        """Send the button event (as a ``wx.Button`` would)."""
+        evt = wx.CommandEvent(wx.wxEVT_BUTTON, self.GetId())
+        evt.SetEventObject(self)
+        self.GetEventHandler().ProcessEvent(evt)
+
+    def _left_down(self, _evt: wx.MouseEvent) -> None:
+        """Pressed: take the focus and the mouse until the button is released."""
+        self.SetFocus()
+        self._set(down=True)
+        if not self.HasCapture():
+            self.CaptureMouse()
+
+    def _left_up(self, evt: wx.MouseEvent) -> None:
+        """Released: when the pointer is still over the icon, it was clicked."""
+        if self.HasCapture():
+            self.ReleaseMouse()
+        was_down = self._down
+        self._set(down=False)
+        inside = self.GetClientRect().Contains(evt.GetPosition())
+        self._set(hover=inside)
+        if was_down and inside:
+            self._fire()
+
+    def _key_down(self, evt: wx.KeyEvent) -> None:
+        """Space or Enter press the icon (it fires when the key is released); other keys go on."""
+        if evt.GetKeyCode() in (wx.WXK_SPACE, wx.WXK_RETURN, wx.WXK_NUMPAD_ENTER):
+            self._set(down=True)
+        else:
+            evt.Skip()
+
+    def _key_up(self, evt: wx.KeyEvent) -> None:
+        """The key came up: fire when the icon was pressed by the keyboard."""
+        if (
+            self._down
+            and not self.HasCapture()
+            and evt.GetKeyCode() in (wx.WXK_SPACE, wx.WXK_RETURN, wx.WXK_NUMPAD_ENTER)
+        ):
+            self._set(down=False)
+            self._fire()
+        else:
+            evt.Skip()
+
+    def circle_rect(self) -> wx.Rect:
+        """The circle's bounding box in client pixels: centred in the tab area (above the baseline)."""
+        w, h = self.GetClientSize()
+        d = self.FromDIP(self.SIZE)
+        top, bar = self.FromDIP(TabStrip.TOP), self.FromDIP(TabStrip.BAR)
+        cy = top + (h - bar - top) / 2
+        return wx.Rect(w - self.FromDIP(self.MARGIN) - d, round(cy - d / 2), d, d)
+
+    def _paint(self, _evt: wx.PaintEvent) -> None:
+        """Draw the strip's band, then the circle with its "?" (hover / pressed tints, a focus ring)."""
+        dc = wx.AutoBufferedPaintDC(self)
+        pal = palette_for(wx.SystemSettings.GetColour(wx.SYS_COLOUR_BTNFACE))  # as the strip's band
+        dc.SetBackground(wx.Brush(colour(pal.bg)))
+        dc.Clear()
+        gc = wx.GraphicsContext.Create(dc)
+        if gc is None:
+            return
+        w, h = self.GetClientSize()
+        gc.SetPen(wx.Pen(colour(pal.border), 1))
+        gc.StrokeLine(0, h - 0.5, w, h - 0.5)  # the strip's baseline continues under the icon
+        state = "pressed" if self._down else "hover" if self._hover else "normal"
+        fill, text, outline = badge_fill_colours(HUE_BOM, state, pal)
+        r = self.circle_rect()
+        gc.SetBrush(wx.Brush(colour(fill)))
+        gc.SetPen(wx.Pen(colour(outline), 1))
+        gc.DrawEllipse(r.x + 0.5, r.y + 0.5, r.width - 1, r.height - 1)
+        font = wx.Font(self.GetFont()).Bold()
+        font.SetPixelSize(wx.Size(0, round(r.height * 0.62)))
+        gc.SetFont(font, colour(text))
+        tw, th = gc.GetTextExtent("?")[:2]
+        gc.DrawText("?", r.x + (r.width - tw) / 2, r.y + (r.height - th) / 2)
+        if self.HasFocus():
+            gap = self.FromDIP(2)
+            gc.SetBrush(wx.TRANSPARENT_BRUSH)
+            gc.SetPen(wx.Pen(colour(pal.accent), max(1, self.FromDIP(1))))
+            gc.DrawEllipse(r.x - gap + 0.5, r.y - gap + 0.5, r.width + 2 * gap - 1, r.height + 2 * gap - 1)

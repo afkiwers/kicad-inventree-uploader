@@ -293,11 +293,11 @@ def recorded_help(frame, monkeypatch) -> list[tuple[str, str]]:
     return calls
 
 
-def test_help_button_and_f1_open_the_help_of_the_page_shown(app, monkeypatch):  # noqa: F811
+def test_help_icon_and_f1_open_the_help_of_the_page_shown(app, monkeypatch):  # noqa: F811
     frame = make_frame()
     assert pump(lambda: frame.idle and not frame.loading)
     calls = recorded_help(frame, monkeypatch)
-    assert frame.help_btn.GetLabel() == "Help" and frame.GetAcceleratorTable().IsOk()
+    assert frame.help_btn.GetName() == "Help" and frame.GetAcceleratorTable().IsOk()
     press(frame.help_btn)
     assert calls == [("workflow", "")]  # the BOM page
     frame.notebook.SetSelection(1)

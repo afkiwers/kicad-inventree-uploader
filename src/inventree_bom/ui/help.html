@@ -81,8 +81,10 @@ press <b>Refresh from board</b> in the plugin.</p>
   would change. See <a href="#table">Reading the table</a>. Click a row for its details: every designator, the
   warnings and what the upload would do to that line. Click a column header to sort (a second click reverses);
   the default order puts what needs attention first.</li>
-<li><b>Filter.</b> <b>All</b>, <b>Problems</b> (warnings, unmatched parts, errors) and <b>Changes</b> (added,
-  changed, removed; available once an assembly is chosen), each with its count.</li>
+<li><b>Filter.</b> <b>All</b>, <b>Problems</b> (warnings, unmatched parts, errors), <b>Changes</b> (added,
+  changed, removed; available once an assembly is chosen) and <b>Skipped</b> (every board part that is not in the
+  BOM, with its reason: see <a href="#skipped">DNP, excluded and board-only footprints</a>), each with its
+  count.</li>
 <li><b>Fix what is wrong.</b> Correct the field in KiCad and press <b>Refresh from board</b>, or link an
   unmatched part by hand (<a href="#unmatched">Unmatched parts</a>).</li>
 <li><b>Upload.</b> <b>Upload BOM</b> when the assembly has no BOM lines yet (it starts at once, there is nothing to
@@ -93,7 +95,11 @@ press <b>Refresh from board</b> in the plugin.</p>
 <p>The other buttons: <b>Refresh from board</b> reads KiCad again and looks the IDs up again (use it after you
 changed the board or the schematic); <b>Copy BOM as CSV</b> copies the board's side of the table (IPN, name,
 quantity, references, value, footprint, status, note; server-only rows are left out) to the clipboard. Settings
-that change the grouping (include DNP, compress references) take effect at once, without asking the server.</p>
+that change the grouping (include DNP, compress references) take effect at once, without asking the server.
+The four <b>upload options</b> on the Settings page are saved the moment you tick them. The server address, token,
+ID field and connection settings wait for <b>Save settings</b>: while they hold unsaved edits the Settings page says
+<i>Unsaved changes</i> next to the button, and the BOM page shows a banner with a way back, because the table does
+not use them yet.</p>
 <p><b>One window per board.</b> A second start for the same board says so and closes; two windows could overwrite
 each other's uploads. The window's size and position are remembered. While an upload runs, the Settings page, the
 search and Refresh are disabled, and closing the window asks whether to cancel the upload first (it stops after
@@ -114,9 +120,15 @@ are not uploaded.</p>
 <tr><td valign='top'>⚠ Warning</td><td bgcolor="#FFF8E1"><font color="#1B1B1B">pale yellow</font></td><td valign='top'>The line can be uploaded but something is odd: different values or footprints on one part, a part that is inactive in InvenTree, or one not marked as a component. A ⚠ after another status means the same.</td></tr>
 <tr><td valign='top'>✗ Unmatched</td><td bgcolor="#ECECEC"><font color="#A8202F">grey, red text</font></td><td valign='top'>Board parts without an InvenTree part (no ID, not found, ambiguous). They are skipped. See <a href="#unmatched">Unmatched parts</a>.</td></tr>
 <tr><td valign='top'>✗ Error</td><td bgcolor="#F9D6DA"><font color="#A8202F">red, red text</font></td><td valign='top'>The line cannot be written, for example the part is the target assembly itself. It blocks the upload; see <a href="#blocks">What blocks an upload</a>.</td></tr>
+<tr><td valign='top'>○ Skipped</td><td bgcolor="#F4F4F4"><font color="#6E6E6E">dim grey</font></td><td valign='top'>A board part that is not in the BOM (DNP, excluded, board-only). Shown only in the Skipped view. See <a href="#skipped">DNP, excluded and board-only footprints</a>.</td></tr>
 <tr><td valign='top'>? Not checked</td><td bgcolor="#F2F2F2"><font color="#707070">grey</font></td><td valign='top'>InvenTree could not be asked (the banner says why); the board's parts are listed grouped by their ID but not looked up.</td></tr>
 </table>
-<p>A status followed by <i>· linked</i> means you picked the InvenTree part by hand for this upload.</p>
+<p>A status followed by <i>· linked</i> means you picked the InvenTree part by hand for this upload; <i>· +included</i>
+means a skipped part was put into this upload by hand (see <a href="#skipped">below</a>).</p>
+<p><b>Right-click</b> a row (or press the menu key or Shift+F10) for its menu: <i>Include in this upload anyway</i> /
+<i>Don't include</i> for skipped parts, <i>Link part…</i> for an unmatched row (greyed out with a hint while the
+setting is off) and <i>Copy reference</i>. Several rows can be selected (Ctrl or Shift click) and included at
+once.</p>
 <p><b>The banner</b> above the table says in words what is going on: blue for information (<i>choose an assembly</i>,
 <i>loading</i>), green when the InvenTree BOM already matches the board, yellow when there are differences or a
 notice, red for errors and blocks. Its buttons are <b>Open settings</b>, <b>Retry</b>, <b>Refresh from board</b> and
@@ -183,8 +195,22 @@ from the schematic. Only the fields of the <b>footprints on the board</b> are re
   footprint: the plugin writes only quantity and designators, so a DNP part counts as a fitted one. Leave it off
   for a BOM of what is actually built.</li>
 </ul>
-<p>Skipped parts are counted in the summary line (<i>2 DNP</i>, <i>1 excluded</i>) and listed with their reason
-under <i>Not uploaded</i> in the <a href="#report">upload report</a>. KiCad <b>design variants</b> are not
+<p>Skipped parts are counted in the summary line (<i>2 DNP</i>, <i>1 excluded</i>), listed one by one in the
+<b>Skipped</b> view (dimmed rows, status <i>○ Skipped</i>, the reason in the Note column; the details box says how to
+get the part into the BOM) and under <i>Not uploaded</i> in the <a href="#report">upload report</a>.</p>
+<p><b>A Removed line that is on the board after all.</b> When a server line is Removed but its part (the ID of a
+skipped footprint) or one of its designators belongs to a skipped footprint, the Note says so, for example
+<i>on the board as SH1 but excluded from BOM</i>, <i>on the board as SH1 but DNP</i> or <i>SH1 on the board has no
+InvenTree ID field</i>; the details box and the banner repeat it and the overwrite confirmation adds it to the
+line. Include DNP parts is applied at once; an <i>excluded</i> or <i>not in schematic</i> part needs KiCad changed,
+or:</p>
+<p><b>Include anyway.</b> Right-click a skipped row (or the Removed line it explains) and choose <i>Include in this
+upload anyway</i> / <i>Include SH1 anyway</i>: the part then counts as a normal board part for this upload only (its
+ID is resolved like the others, the lines and the comparison are recomputed, KiCad is not changed). Such lines are
+marked <i>· +included</i> and <i>+ included manually</i>; <i>Don't include</i> takes the part out again. The choice
+is kept only while the window is open (a Refresh keeps it for parts still on the board) and is listed in the
+overwrite confirmation and in the report (<i>included manually though excluded from BOM in KiCad</i>).</p>
+<p> KiCad <b>design variants</b> are not
 supported: the BOM is built from the footprints as they are, a variant's own DNP or exclude settings are not
 applied.</p>
 
@@ -275,8 +301,8 @@ part and the row shows <i>· linked</i>.</p>
 <p>After an upload a dialog shows the headline (<i>Upload finished: assembly</i>, green; <i>… with errors</i> or
 <i>cancelled</i>, red), the summary (<i>3 created, 1 updated, 0 deleted, 5 unchanged, 1 failed</i>, plus how many
 parts were not uploaded or kept) and a list: every create / update / delete with its result and, for a failure, the
-server's message, then the groups <i>Kept on the server</i>, <i>Unchanged</i> and <i>Not uploaded</i> (unmatched
-and skipped parts, each with its reason).</p>
+server's message, then the groups <i>Kept on the server</i>, <i>Unchanged</i>, <i>Included manually</i> and
+<i>Not uploaded</i> (unmatched and skipped parts, each with its reason).</p>
 <ul>
 <li><b>Copy as Markdown</b> puts the report on the clipboard as a Markdown table, for a ticket or a chat.</li>
 <li><b>Save as CSV…</b> writes it as a CSV file (UTF-8 with a byte-order mark, so Excel reads umlauts). Cells
@@ -301,12 +327,12 @@ uploaded anyway and the report says so.</p>
 <tr><td valign='top'><b>Test connection</b></td><td valign='top'>Checks address and token as typed (or the stored token) without saving: server version, API version, your user name.</td><td valign='top'>-</td></tr>
 <tr><td valign='top'><b>InvenTree ID field</b></td><td valign='top'>The footprint field that holds the InvenTree part, see <a href="#ids">How the ID is resolved</a>. The drop-down lists the fields on the open board.</td><td valign='top'><code>InvenTree</code></td></tr>
 <tr><td valign='top'><b>Link unmatched parts by search</b></td><td valign='top'>Lets you pick the part for an unmatched row by hand, for that upload only. See <a href="#unmatched-link">Link part…</a></td><td valign='top'>off</td></tr>
-<tr><td valign='top'><b>Include DNP parts</b></td><td valign='top'>Footprints marked Do not populate go into the BOM. See <a href="#skipped-dnp">DNP</a>.</td><td valign='top'>off</td></tr>
+<tr><td valign='top'><b>Include DNP parts</b></td><td valign='top'>Footprints marked Do not populate go into the BOM. Applies and is saved at once. See <a href="#skipped-dnp">DNP</a>.</td><td valign='top'>off</td></tr>
 <tr><td valign='top'><b>Compress references (R1-R4)</b></td><td valign='top'>Writes runs of three or more designators as a range. See <a href="#grouping-compress">Grouping</a>.</td><td valign='top'>off</td></tr>
 <tr><td valign='top'><b>Validate BOM after upload</b></td><td valign='top'>Marks the BOM as validated when everything went through. See <a href="#report-validate">The upload report</a>.</td><td valign='top'>off</td></tr>
 <tr><td valign='top'><b>Verify TLS certificate</b></td><td valign='top'>Checks the server's certificate. Switching it off asks first. See <a href="#security-tls">TLS</a>.</td><td valign='top'>on</td></tr>
 <tr><td valign='top'><b>Timeout (seconds)</b></td><td valign='top'>How long a request waits for the server (1 to 300). Raise it for a slow server or a big BOM.</td><td valign='top'>15</td></tr>
-<tr><td valign='top'><b>Save settings</b></td><td valign='top'>Stores the token (if you typed one) and the settings. A new address loads everything again, a changed ID field looks the IDs up again, the other options regroup the table at once.</td><td valign='top'>-</td></tr>
+<tr><td valign='top'><b>Save settings</b></td><td valign='top'>Stores the token (if you typed one) and the settings. A new address loads everything again, a changed ID field looks the IDs up again, the four upload options are not part of it: they are saved when ticked.</td><td valign='top'>-</td></tr>
 <tr><td valign='top'><b>Remove stored token</b></td><td valign='top'>Deletes the stored token of the address in the field (after asking), from the credential store and from the plain-file fallback.</td><td valign='top'>-</td></tr>
 </table>
 <p>The settings are saved in <code>settings.json</code> in a folder of their own: on Windows

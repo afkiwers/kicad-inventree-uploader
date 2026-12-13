@@ -45,7 +45,8 @@ def test_metadata_fields(built):
     assert meta["author"]["name"] == "Andre Iwers" and meta["maintainer"] == meta["author"]
     assert len(meta["description"]) <= 150
     assert meta["versions"] == [
-        {"version": "0.1.0", "status": "stable", "kicad_version": "10.0", "runtime": "ipc"}]
+        {"version": "0.1.0", "status": "stable", "kicad_version": "10.0", "runtime": "ipc"}
+    ]
     assert "download_url" not in meta["versions"][0]
 
 
@@ -58,7 +59,7 @@ def test_metadata_matches_schema(built):
         req = urllib.Request(url, headers={"User-Agent": "pcm-schema-check"})
         with urllib.urlopen(req, timeout=10) as r:
             schema = json.load(r)
-    except OSError:   # includes HTTPError and timeouts
+    except OSError:  # includes HTTPError and timeouts
         pytest.skip("schema not reachable")
     with zipfile.ZipFile(built) as z:
         jsonschema.validate(json.loads(z.read("metadata.json")), schema)
@@ -80,10 +81,18 @@ def test_zip_contents(built):
     """The layout equals what install_plugin.py copies; tests, dev and caches are left out."""
     with zipfile.ZipFile(built) as z:
         names = set(z.namelist())
-    for need in ("metadata.json", "resources/icon.png", "plugins/plugin.json", "plugins/bom_action.py",
-                 "plugins/requirements.txt", "plugins/inventree_bom/ui/app.py",
-                 "plugins/inventree_bom/ui/help.html", "plugins/inventree_bom/ui/help_shell.html",
-                 "plugins/icons/upload-bom-light-24.png", "plugins/icons/upload-bom-dark-48.png"):
+    for need in (
+        "metadata.json",
+        "resources/icon.png",
+        "plugins/plugin.json",
+        "plugins/bom_action.py",
+        "plugins/requirements.txt",
+        "plugins/inventree_bom/ui/app.py",
+        "plugins/inventree_bom/ui/help.html",
+        "plugins/inventree_bom/ui/help_shell.html",
+        "plugins/icons/upload-bom-light-24.png",
+        "plugins/icons/upload-bom-dark-48.png",
+    ):
         assert need in names, need
     plugin = json.loads((ROOT / "plugin" / "plugin.json").read_text(encoding="utf-8"))
     for action in plugin["actions"]:
@@ -126,7 +135,10 @@ def test_entry_cli(built, tmp_path):
     """The entry command writes JSON to the given file."""
     out = tmp_path / "e.json"
     assert repo.main(["entry", str(built), "https://example.invalid/a.zip", str(out)]) == 0
-    assert json.loads(out.read_text(encoding="utf-8"))["version"]["download_url"] == "https://example.invalid/a.zip"
+    assert (
+        json.loads(out.read_text(encoding="utf-8"))["version"]["download_url"]
+        == "https://example.invalid/a.zip"
+    )
 
 
 def test_check_no_key(built, tmp_path, capsys):

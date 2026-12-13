@@ -498,5 +498,17 @@
   "dnp": false,
   "exclude_from_bom": false,
   "in_schematic": true
+ },
+ {
+  "ref": "U2",
+  "value": "LDO 3.3V",
+  "footprint": "Package_TO_SOT_SMD:SOT-23-5",
+  "fields": {
+   "InvenTree": "IC-LDO-3V3",
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": true,
+  "in_schematic": true
  }
 ]

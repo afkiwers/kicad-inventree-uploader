@@ -161,6 +161,17 @@ class SkippedPart:
     reason: str
     value: str = ""
     footprint: str = ""
+    key: str = ""  # the raw text of the part's InvenTree ID field ("" when it has none)
+    part: PartInfo | None = None  # the InvenTree part that ID resolved to, when it did
+
+    @property
+    def cause(self) -> str:
+        """``"dnp"``, ``"excluded"`` or ``"not_in_schematic"``, read from :attr:`reason`."""
+        if self.reason.startswith("DNP"):
+            return "dnp"
+        if self.reason.startswith("not in schematic"):
+            return "not_in_schematic"
+        return "excluded"
 
 
 @dataclass(frozen=True)
@@ -170,6 +181,9 @@ class BomResult:
     lines: list[BomLine] = field(default_factory=list)
     unmatched: list[UnmatchedLine] = field(default_factory=list)
     skipped: list[SkippedPart] = field(default_factory=list)
+    # Parts the user put into this upload by hand although KiCad leaves them out (excluded, DNP, board-only):
+    # they are grouped like any other part and are listed here, with the reason KiCad gives, for the report.
+    forced: list[SkippedPart] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     # Problems that make an upload meaningless (a designator on two footprints, an unannotated one): the
     # quantities would be wrong, so the UI blocks the upload until the board is fixed.

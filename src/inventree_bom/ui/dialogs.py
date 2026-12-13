@@ -236,6 +236,8 @@ class ReportDialog(wx.Dialog):
         head.SetForegroundColour(wx.Colour(pal.report_ok if ok else pal.report_failed))
         sizer.Add(head, 0, wx.ALL, px(12))
         summary = report.summary()
+        if report.included:
+            summary += f", {len(report.included)} included manually"
         if report.skipped:
             summary += f", {len(report.skipped)} not uploaded"
         if report.kept:
@@ -286,6 +288,14 @@ class ReportDialog(wx.Dialog):
             for text in report.unchanged:
                 idx = self.list.InsertItem(self.list.GetItemCount(), "unchanged")
                 self.list.SetItem(idx, 2, text)
+                self.list.SetItemTextColour(idx, wx.Colour(pal.grey_soft))
+        if report.included:
+            self._heading_row(f"Included manually ({len(report.included)})")
+            for text in report.included:
+                what, _sep, why = text.partition(": ")
+                idx = self.list.InsertItem(self.list.GetItemCount(), "included")
+                self.list.SetItem(idx, 2, what)
+                self.list.SetItem(idx, 5, why)
                 self.list.SetItemTextColour(idx, wx.Colour(pal.grey_soft))
         if report.skipped:
             self._heading_row(f"Not uploaded ({len(report.skipped)})")

@@ -65,6 +65,7 @@ LIGHT = Palette(
         "ERROR": ("#F9D6DA", "#A8202F"),
         "WARNING": ("#FFF8E1", "#1B1B1B"),
         "UNCHECKED": ("#F2F2F2", "#707070"),
+        "SKIPPED": ("#F4F4F4", "#6E6E6E"),
     },
     banners={
         "info": ("#E6F0FA", "#9CC3E8", "#14395E"),
@@ -101,6 +102,7 @@ DARK = Palette(
         "ERROR": ("#4A2229", "#FF9AA5"),
         "WARNING": ("#3F3815", "#F3ECD2"),
         "UNCHECKED": ("#2C2F34", "#A9AFB9"),
+        "SKIPPED": ("#25282D", "#9AA1AD"),
     },
     banners={
         "info": ("#16293D", "#3D6A99", "#CFE3F7"),

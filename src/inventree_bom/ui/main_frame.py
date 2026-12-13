@@ -60,7 +60,7 @@ class BomListCtrl(wx.ListCtrl):
 
     def __init__(self, parent: wx.Window) -> None:
         """Create the columns; fill it with :meth:`set_rows`."""
-        super().__init__(parent, style=wx.LC_REPORT | wx.LC_VIRTUAL | wx.LC_SINGLE_SEL | wx.BORDER_SIMPLE)
+        super().__init__(parent, style=wx.LC_REPORT | wx.LC_VIRTUAL | wx.BORDER_SIMPLE)
         self.rows: list[vm.DisplayRow] = []
         widths = [px(w) for w in (104, 150, 200, 60, 180, 100, 190, 220)]
         for i, (title, w) in enumerate(zip(vm.COLUMNS, widths, strict=True)):
@@ -142,6 +142,7 @@ class MainFrame(wx.Frame):
         self.parts_read = False
         self.resolved: dict = {}
         self.manual_links: dict[str, PartInfo] = {}
+        self.forced_refs: set[str] = set()  # designators the user put into this upload by hand (not saved)
         self.result: BomResult | None = None
         self.target: PartInfo | None = None
         self.server_bom: list[ServerBomItem] | None = None
@@ -149,6 +150,7 @@ class MainFrame(wx.Frame):
         self.error: vm.UiError | None = None
         self.loading = ""
         self.all_rows: list[vm.DisplayRow] = []
+        self.skipped_rows: list[vm.DisplayRow] = []  # board parts left out of the BOM (the Skipped view)
         self.view_rows: list[vm.DisplayRow] = []
         self.filter_mode = vm.FilterMode.ALL
         self.sort_col: int | None = 0  # attention first: unmatched, warnings, changes ... then the rest
@@ -199,7 +201,7 @@ class MainFrame(wx.Frame):
         self.notebook = TabBook(self)
         self.bom_page = wx.Panel(self.notebook)
         self.settings_page = SettingsPanel(
-            self.notebook, self._runner, lambda: self.settings, self._settings_saved
+            self.notebook, self._runner, lambda: self.settings, self._settings_saved, self._settings_dirty
         )
         self.notebook.AddPage(self.bom_page, "BOM", hue=HUE_BOM)
         self.notebook.AddPage(self.settings_page, "Settings", hue=HUE_SETTINGS)
@@ -241,6 +243,10 @@ class MainFrame(wx.Frame):
         """Lay out the BOM page top to bottom: target, banner, chips, table, details, bottom bar."""
         page = self.bom_page
         root = wx.BoxSizer(wx.VERTICAL)
+
+        # 0. unsaved Settings edits: a hint with a way back (hidden while the Settings page is saved)
+        self.unsaved_banner = BannerPanel(page, self._on_banner_action)
+        root.Add(self.unsaved_banner, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, px(12))
 
         # 1. Target assembly card
         self.card = wx.Panel(page)
@@ -323,6 +329,8 @@ class MainFrame(wx.Frame):
         self.list.Bind(wx.EVT_LIST_ITEM_DESELECTED, self._on_row_selected)
         self.list.Bind(wx.EVT_LIST_ITEM_ACTIVATED, lambda _e: self.link_selected())
         self.list.Bind(wx.EVT_LIST_COL_CLICK, self._on_col_click)
+        # Right click, the menu key and Shift+F10 all arrive as EVT_CONTEXT_MENU.
+        self.list.Bind(wx.EVT_CONTEXT_MENU, self._on_context_menu)
         self.list.Bind(wx.EVT_SIZE, self._on_list_size)
 
         # details pane with the link buttons
@@ -544,6 +552,8 @@ class MainFrame(wx.Frame):
             return
         path, parts = res
         self.board_path, self.parts, self.parts_read = path, parts, True
+        # A hand-made inclusion survives a refresh only while its part is still on the board.
+        self.forced_refs &= {p.ref for p in parts}
         if path:
             self.board_name = os.path.basename(path)
         elif not self.board_name:
@@ -743,6 +753,7 @@ class MainFrame(wx.Frame):
                 self.resolved,
                 include_dnp=s.include_dnp,
                 manual_links=self.manual_links,
+                force_include=frozenset(self.forced_refs),
             )
         else:
             self.result = None
@@ -752,17 +763,22 @@ class MainFrame(wx.Frame):
                 self.server_bom, self.result.lines, self.target.pk, compress=s.compress_references
             )
         self.all_rows = vm.build_rows(self.result, self.diff, s.compress_references)
+        self.skipped_rows = vm.skipped_rows(self.result)
         if update:
             self._update_view()
 
     def _apply_view_rows(self) -> None:
         """Filter and sort ``all_rows`` into ``view_rows`` and load them into the list."""
-        rows = vm.filter_rows(self.all_rows, self.filter_mode)
+        rows = vm.filter_rows(self._filter_source(self.filter_mode), self.filter_mode)
         if self.sort_col is not None:
             rows = vm.sort_rows(rows, self.sort_col, self.sort_desc)
         self.view_rows = rows
         self.list.set_rows(rows)
         self.list.set_header(self.sort_col or 0, self.sort_desc if self.sort_col is not None else None)
+
+    def _filter_source(self, mode: vm.FilterMode) -> list[vm.DisplayRow]:
+        """The rows a filter works on: the table's rows, plus the left-out parts for the Skipped view."""
+        return self.all_rows + self.skipped_rows if mode is vm.FilterMode.SKIPPED else self.all_rows
 
     def _update_view(self) -> None:
         """Redraw everything that depends on the state."""
@@ -771,6 +787,7 @@ class MainFrame(wx.Frame):
         self.Freeze()
         try:
             self._update_card()
+            self._update_unsaved_banner()
             self._update_banner()
             self._update_chips()
             self._apply_view_rows()
@@ -815,6 +832,11 @@ class MainFrame(wx.Frame):
             notice=self.notice,
             warnings=tuple(self.result.warnings) if self.result else (),
             unmatched_parts=sum(u.quantity for u in self.result.unmatched) if self.result else 0,
+            explained_removed=(
+                len(vm.removed_explanations(self.diff, self.result.skipped))
+                if self.result and self.diff
+                else 0
+            ),
         )
         if b is None:
             self.banner.clear()
@@ -822,20 +844,31 @@ class MainFrame(wx.Frame):
             self.banner.show_banner(b.kind, b.text, b.actions)
 
     def _update_chips(self) -> None:
-        """Summary line and the three filter toggles with their counts."""
-        if self.filter_mode is vm.FilterMode.CHANGES and self.diff is None:
-            self.filter_mode = vm.FilterMode.ALL
-        self.summary.SetLabel(vm.summary_text(self.result, len(self.parts)))
+        """Summary line and the four filter toggles with their counts."""
         counts = {
             vm.FilterMode.ALL: len(self.all_rows),
             vm.FilterMode.PROBLEMS: sum(1 for r in self.all_rows if r.is_problem),
             vm.FilterMode.CHANGES: sum(1 for r in self.all_rows if r.is_change),
+            vm.FilterMode.SKIPPED: len(
+                vm.filter_rows(self._filter_source(vm.FilterMode.SKIPPED), vm.FilterMode.SKIPPED)
+            ),
         }
+        if (self.filter_mode is vm.FilterMode.CHANGES and self.diff is None) or (
+            self.filter_mode is vm.FilterMode.SKIPPED and not counts[vm.FilterMode.SKIPPED]
+        ):
+            self.filter_mode = vm.FilterMode.ALL
+        self.summary.SetLabel(vm.summary_text(self.result, len(self.parts)))
         for mode, btn in self.filter_btns.items():
             btn.SetLabel(f"{mode.value} ({counts[mode]})")
             btn.SetValue(mode is self.filter_mode)
-            # "Changes" means a comparison with an assembly's BOM: not available without one.
-            btn.Enable(bool(self.all_rows) and (mode is not vm.FilterMode.CHANGES or self.diff is not None))
+            # "Changes" means a comparison with an assembly's BOM: not available without one; "Skipped" needs
+            # something left out.
+            if mode is vm.FilterMode.SKIPPED:
+                btn.Enable(bool(counts[mode]))
+            else:
+                btn.Enable(
+                    bool(self.all_rows) and (mode is not vm.FilterMode.CHANGES or self.diff is not None)
+                )
 
     def _update_empty(self) -> None:
         """Swap the table for a message when there is nothing to list."""
@@ -934,7 +967,7 @@ class MainFrame(wx.Frame):
 
     def _on_banner_action(self, action: str) -> None:
         """Banner buttons."""
-        if action == "settings":
+        if action in ("settings", "settings_back"):
             self.notebook.SetSelection(1)
         elif action in ("retry", "refresh"):
             self.reload()
@@ -951,7 +984,7 @@ class MainFrame(wx.Frame):
         event.Skip()
 
     def _set_filter(self, mode: vm.FilterMode) -> None:
-        """One of the All / Problems / Changes toggles."""
+        """One of the All / Problems / Changes / Skipped toggles."""
         self.filter_mode = mode
         self._update_view()
 
@@ -981,6 +1014,90 @@ class MainFrame(wx.Frame):
         """Fit the last column (guarded: the window may be gone)."""
         if not self._closed and self:
             self.list.fit_columns()
+
+    # -- context menu -----------------------------------------------------------------------------------
+
+    def selected_rows(self) -> list[vm.DisplayRow]:
+        """Every highlighted table row (the list allows several)."""
+        rows = []
+        i = self.list.GetFirstSelected()
+        while i != -1:
+            if 0 <= i < len(self.view_rows):
+                rows.append(self.view_rows[i])
+            i = self.list.GetNextSelected(i)
+        return rows
+
+    def build_context_menu(self, rows: list[vm.DisplayRow]) -> wx.Menu | None:
+        """The context menu for ``rows`` (None when nothing is offered); items run :meth:`run_action`."""
+        actions = vm.context_actions(rows, self.settings.link_unmatched_by_search and self._configured())
+        if not actions:
+            return None
+        menu = wx.Menu()
+        for act in actions:
+            if act.action == "copy" and menu.GetMenuItemCount():
+                menu.AppendSeparator()
+            item = menu.Append(wx.ID_ANY, act.label, act.hint)
+            item.Enable(act.enabled and not (self.uploading and act.action != "copy"))
+            menu.Bind(wx.EVT_MENU, lambda _e, a=act.action, r=rows: self.run_action(a, r), item)
+        return menu
+
+    def _on_context_menu(self, event: wx.ContextMenuEvent) -> None:
+        """Right click or menu key on the table: select the row under the pointer, then pop the menu up."""
+        pos = event.GetPosition()
+        if pos == wx.DefaultPosition:  # the keyboard: at the focused / first selected row
+            i = self.list.GetFirstSelected()
+            if i == -1:
+                return
+            rect = self.list.GetItemRect(i)
+            local = wx.Point(rect.x + px(20), rect.y + rect.height)
+        else:
+            local = self.list.ScreenToClient(pos)
+            i, _flags = self.list.HitTest(local)
+            if i == -1:
+                return
+            if not self.list.IsSelected(i):  # a click outside the selection selects just that row
+                while (j := self.list.GetFirstSelected()) != -1:
+                    self.list.Select(j, False)
+                self.list.Select(i)
+        menu = self.build_context_menu(self.selected_rows())
+        if menu is not None:
+            self.list.PopupMenu(menu, local)
+            menu.Destroy()
+
+    def run_action(self, action: str, rows: list[vm.DisplayRow]) -> None:
+        """Do a context-menu action on ``rows``."""
+        if action == "include":
+            self.include_parts([r for row in rows for r in row.include_refs])
+        elif action == "undo":
+            self.uninclude_parts([r for row in rows for r in row.undo_refs])
+        elif action == "link" and rows:
+            self.link_selected()
+        elif action == "copy":
+            self.copy_references(rows)
+
+    def include_parts(self, refs: list[str]) -> None:
+        """Take skipped board parts into this upload (this session only; KiCad is not changed)."""
+        if self.uploading or not refs:
+            return
+        self.forced_refs |= set(refs)
+        self._rebuild()
+
+    def uninclude_parts(self, refs: list[str]) -> None:
+        """Take parts that were included by hand out again."""
+        if self.uploading or not refs:
+            return
+        self.forced_refs -= set(refs)
+        self._rebuild()
+
+    def copy_references(self, rows: list[vm.DisplayRow]) -> None:
+        """Copy the designators of ``rows`` to the clipboard."""
+        text = ", ".join(r.refs for r in rows if r.refs)
+        if text and wx.TheClipboard.Open():
+            try:
+                wx.TheClipboard.SetData(wx.TextDataObject(text))
+            finally:
+                wx.TheClipboard.Close()
+            self.status_text.SetLabel(f"Copied {text if len(text) < 60 else text[:57] + '…'}")
 
     def link_selected(self) -> None:
         """Open the link dialog for the selected unmatched row (needs the setting on)."""
@@ -1041,7 +1158,12 @@ class MainFrame(wx.Frame):
             compress=s.compress_references,
             keep_existing=True,
         )
-        plans = {False: vm.confirm_plan(self.diff, unmatched), True: vm.confirm_plan(keep_diff, unmatched)}
+        skipped = self.result.skipped
+        forced = self.result.forced
+        plans = {
+            False: vm.confirm_plan(self.diff, unmatched, skipped, forced),
+            True: vm.confirm_plan(keep_diff, unmatched, skipped, forced),
+        }
         warning, items = vm.confirm_warning(self.result, self.diff)
         show_keep = self.diff.at_risk > 0
         dlg = ConfirmOverwriteDialog(
@@ -1188,6 +1310,25 @@ class MainFrame(wx.Frame):
             self.Close()
 
     # -- settings ---------------------------------------------------------------------------------------
+
+    def _settings_dirty(self, fields: list[str]) -> None:
+        """The Settings page says which of its fields have edits that are not saved (empty: none)."""
+        if not self._closed and hasattr(self, "unsaved_banner"):
+            self._update_unsaved_banner()
+            self.bom_page.Layout()
+
+    def _update_unsaved_banner(self) -> None:
+        """Show the BOM page's hint while the Settings page has unsaved edits, hide it otherwise."""
+        fields = self.settings_page.dirty_fields()
+        if fields:
+            self.unsaved_banner.show_banner(
+                "warn",
+                f"Settings have unsaved changes ({', '.join(fields)}): this view does not use them yet. "
+                "Save settings to apply.",
+                ("settings_back",),
+            )
+        else:
+            self.unsaved_banner.clear()
 
     def _settings_saved(self, old: st.Settings, new: st.Settings, typed: str | None) -> None:
         """The Settings page saved: adopt the values and refresh what depends on them."""

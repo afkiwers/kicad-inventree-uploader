@@ -136,6 +136,7 @@ class BannerPanel(wx.Panel):
             "settings": "Open settings",
             "refresh": "Refresh from board",
             "change": "Choose another assembly",
+            "settings_back": "Back to Settings",
         }
         self._buttons.Clear(delete_windows=True)
         for act in actions:

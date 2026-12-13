@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 import sys
+import threading
 from collections.abc import Callable
 
 import wx
@@ -44,8 +45,18 @@ def storage_text(kind: str | None) -> str:
     return "not set"
 
 
+# Option saves run on pool threads: one at a time, so the file always ends with the newest choice.
+_OPTION_SAVE_LOCK = threading.Lock()
+
+
 class SettingsPanel(wx.Panel):
-    """Editable settings; Save writes them (and the token) in the background and tells the frame."""
+    """Editable settings; Save writes them (and the token) in the background and tells the frame.
+
+    The four upload options (link, DNP, compress, validate) apply and are stored the moment they are toggled;
+    the server address, token, ID field and connection settings wait for **Save settings** (they need a
+    connection test). Fields with edits that are not saved yet are named next to the Save button and reported
+    through ``on_dirty``.
+    """
 
     def __init__(
         self,
@@ -53,9 +64,15 @@ class SettingsPanel(wx.Panel):
         runner: Runner,
         get_settings: Callable[[], Settings],
         on_saved: Callable[[Settings, Settings, str | None], None],
+        on_dirty: Callable[[list[str]], None] | None = None,
     ) -> None:
-        """Build the controls; ``on_saved(old, new, typed_token)`` is called after a save."""
+        """Build the controls; ``on_saved(old, new, typed_token)`` is called after a save.
+
+        ``on_dirty(names)`` is called when the list of fields with unsaved edits changes.
+        """
         super().__init__(parent)
+        self._on_dirty = on_dirty
+        self._dirty: list[str] = []
         self._runner = runner
         self._get_settings = get_settings
         self._on_saved = on_saved
@@ -206,7 +223,12 @@ class SettingsPanel(wx.Panel):
         self.save_btn.SetDefault()
         self.remove_btn = wx.Button(self.bar, label="Remove stored token")
         self.save_result = wx.StaticText(self.bar, label="")
+        # "Unsaved changes: ..." next to Save settings (orange; empty while everything is saved).
+        self.dirty_label = wx.StaticText(self.bar, label="")
+        self.dirty_label.SetForegroundColour(_c("orange"))
+        self.dirty_label.SetFont(self.dirty_label.GetFont().Bold())
         brow.Add(self.save_btn, 0, wx.ALIGN_CENTER_VERTICAL)
+        brow.Add(self.dirty_label, 0, wx.LEFT | wx.ALIGN_CENTER_VERTICAL, px(12))
         brow.Add(self.remove_btn, 0, wx.LEFT | wx.ALIGN_CENTER_VERTICAL, px(8))
         brow.Add(self.save_result, 1, wx.LEFT | wx.ALIGN_CENTER_VERTICAL, px(14))
         outer.Add(body, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, px(24))
@@ -221,8 +243,15 @@ class SettingsPanel(wx.Panel):
         self.SetSizer(page)
 
         self.url.Bind(wx.EVT_KILL_FOCUS, self._on_url_blur)
-        self.url.Bind(wx.EVT_TEXT, lambda _e: self._update_url_warning())
-        self.token.Bind(wx.EVT_TEXT, lambda _e: self._update_token_status())
+        self.url.Bind(wx.EVT_TEXT, lambda _e: (self._update_url_warning(), self.update_dirty()))
+        self.token.Bind(wx.EVT_TEXT, lambda _e: (self._update_token_status(), self.update_dirty()))
+        self.id_field.Bind(wx.EVT_TEXT, lambda _e: self.update_dirty())
+        self.id_field.Bind(wx.EVT_COMBOBOX, lambda _e: self.update_dirty())
+        self.timeout.Bind(wx.EVT_SPINCTRL, lambda _e: self.update_dirty())
+        self.timeout.Bind(wx.EVT_TEXT, lambda _e: self.update_dirty())
+        # The upload options apply at once.
+        for box in (self.link, self.dnp, self.compress, self.validate):
+            box.Bind(wx.EVT_CHECKBOX, self._on_option)
         self.test_btn.Bind(wx.EVT_BUTTON, self._on_test)
         self.save_btn.Bind(wx.EVT_BUTTON, lambda _e: self._save(False))
         self.remove_btn.Bind(wx.EVT_BUTTON, self._on_remove_token)
@@ -365,7 +394,8 @@ class SettingsPanel(wx.Panel):
         self.refresh_token_status()
 
     def _on_tls_toggle(self, _event: wx.CommandEvent) -> None:
-        """Ask before switching certificate checking off."""
+        """Ask before switching certificate checking off (the choice itself waits for Save settings)."""
+        self.update_dirty()
         if self.tls.GetValue():
             return
         answer = wx.MessageBox(
@@ -379,6 +409,7 @@ class SettingsPanel(wx.Panel):
         )
         if answer != wx.YES:
             self.tls.SetValue(True)
+        self.update_dirty()
 
     # -- plain http -------------------------------------------------------------------------------------
 
@@ -461,6 +492,67 @@ class SettingsPanel(wx.Panel):
         self.test_result.SetLabel(text)
         self._relayout()
 
+    # -- unsaved edits and options ----------------------------------------------------------------------
+
+    def dirty_fields(self) -> list[str]:
+        """Names of the fields with unsaved edits (the upload options apply at once: never listed)."""
+        saved = self._get_settings()
+        url = self.url.GetValue().strip()
+        try:
+            url = st.normalise_server_url(url) if url else ""
+        except ValueError:
+            pass  # an invalid address is a change too
+        names = []
+        if url != saved.server_url:
+            names.append("server URL")
+        if self.token.GetValue().strip():
+            names.append("API token")
+        if (self.id_field.GetValue().strip() or saved.id_field) != saved.id_field:
+            names.append("ID field")
+        if self.tls.GetValue() != saved.verify_tls:
+            names.append("TLS check")
+        if float(self.timeout.GetValue()) != float(saved.timeout_s):
+            names.append("timeout")
+        return names
+
+    def update_dirty(self) -> None:
+        """Refresh the "Unsaved changes" hint next to Save settings and tell the frame when it changed."""
+        names = self.dirty_fields()
+        self.dirty_label.SetLabel(f"● Unsaved changes: {', '.join(names)}" if names else "")
+        self.bar.Layout()
+        if names != self._dirty:
+            self._dirty = names
+            if self._on_dirty is not None:
+                self._on_dirty(names)
+
+    def _on_option(self, _event: wx.CommandEvent) -> None:
+        """An upload option was toggled: adopt it at once (the view is rebuilt), store it in the background.
+
+        Only the four options change; the server address, token and the rest of the page keep waiting for
+        Save settings, so an edit in progress is never saved by accident.
+        """
+        old = self._get_settings()
+        new = dataclasses.replace(
+            old,
+            link_unmatched_by_search=self.link.GetValue(),
+            include_dnp=self.dnp.GetValue(),
+            compress_references=self.compress.GetValue(),
+            validate_after_upload=self.validate.GetValue(),
+        )
+        if new == old:
+            return
+        self._on_saved(old, new, None)  # the frame adopts it and rebuilds the table from memory
+
+        def work() -> None:
+            """Worker: write the frame's current settings (newest toggle wins) to settings.json."""
+            with _OPTION_SAVE_LOCK:
+                st.save(self._get_settings())
+
+        self._save_message("✓ Option applied and saved", _c("green"))
+        self._runner.run(
+            work, None, lambda exc: self._save_message(f"Could not save the option: {exc}", _c("red"))
+        )
+
     # -- save -------------------------------------------------------------------------------------------
 
     def current_values(self) -> Settings:
@@ -526,6 +618,7 @@ class SettingsPanel(wx.Panel):
         self.save_btn.Enable()
         self.token.ChangeValue("")
         self.url.ChangeValue(new.server_url)
+        self.update_dirty()
         self._save_message("✓ Saved", _c("green"))
         self.refresh_token_status()
         self._on_saved(old, new, typed)
@@ -580,6 +673,7 @@ class SettingsPanel(wx.Panel):
             """Refresh the status and tell the frame the token is gone."""
             if self:
                 self._save_message("Token removed.", _c("grey"))
+                self.update_dirty()
                 self.refresh_token_status()
                 self._on_saved(self._get_settings(), self._get_settings(), "")
 

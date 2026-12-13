@@ -60,6 +60,12 @@ def draw_icon(size: int, fill: tuple, rim: tuple) -> Image.Image:
     return img.resize((size, size), Image.LANCZOS)
 
 
+def package_icon(size: int = 64) -> Image.Image:
+    """Return the Plugin and Content Manager package icon (the light design, 64 px by default)."""
+    fill, rim = THEMES["light"]
+    return draw_icon(size, fill, rim)
+
+
 def main() -> None:
     """Write plugin/icons/upload-bom-<theme>-<size>.png for both themes and sizes."""
     OUT.mkdir(parents=True, exist_ok=True)

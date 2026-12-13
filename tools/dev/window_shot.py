@@ -7,7 +7,8 @@ runs them all). ``help`` needs no server: it saves the help window in both modes
 classic wx.html fallback) and both themes as help-<mode>-<theme>.png.
 Safety: the settings live in a TEMPORARY folder (INVENTREE_BOM_CONFIG_DIR), the token of
 dev/.env.test reaches the window only through an in-memory keyring backend, nothing is written next to the
-user's real settings, and the ``report`` state uploads to a scratch assembly it creates and deletes again (the
+user's real settings, and the scratch states (report, locked, stale) create demo assemblies that look like
+real ones (marked by a hidden keyword) and delete them again (the
 seeded assemblies are never written).
 """
 
@@ -21,7 +22,6 @@ import shutil
 import sys
 import tempfile
 import time
-import uuid
 from collections.abc import Callable
 from pathlib import Path
 
@@ -386,17 +386,48 @@ def state_confirm(s: Session) -> None:
     pump(0.3)
 
 
+# Demo assemblies the scratch states create: (IPN, name, revision, description). They look like real parts on
+# purpose (they appear in the README screenshots); what marks them as ours is the hidden ``keywords`` value.
+SCRATCH_MARKER = "window-shot-scratch"
+SCRATCH_PARTS = {
+    "ASSY": ("PCBA-CTRL", "Controller Board", "B", "Main controller PCBA"),
+    "LOCKED": ("PCBA-PSU", "Power Supply Board", "C", "Released, locked"),
+    "STALE": ("PCBA-IO", "I/O Expansion Board", "A", "Digital I/O expansion PCBA"),
+}
+SEEDED_MAX_PK = 24  # parts 1-24 are the seeded demo data: never touched
+
+
+def _assembly_list(client: InvenTreeClient) -> list[dict]:
+    """All assembly parts on the dev server as raw dicts (plain list or paginated answer)."""
+    data = client._request("GET", "/api/part/", params={"assembly": "true", "limit": 500})
+    return data["results"] if isinstance(data, dict) else data
+
+
+def sweep_leftovers(client: InvenTreeClient) -> None:
+    """Delete scratch assemblies of an interrupted run: the marker keyword, or the exact demo IPN and name."""
+    known = {(ipn, name) for ipn, name, _rev, _desc in SCRATCH_PARTS.values()}
+    for part in _assembly_list(client):
+        pk = part["pk"]
+        if pk <= SEEDED_MAX_PK:
+            continue
+        if part.get("keywords") == SCRATCH_MARKER or (part.get("IPN"), part.get("name")) in known:
+            print(f"removing leftover scratch assembly {pk}")
+            drop_scratch(client, pk)
+
+
 def make_scratch(client: InvenTreeClient, label: str, **extra) -> tuple[int, str]:
     """Create a scratch assembly on the dev server (the caller deletes it with :func:`drop_scratch`)."""
-    ipn = f"TEST-{label}-{uuid.uuid4().hex[:8]}"
+    ipn, name, revision, description = SCRATCH_PARTS[label]
     category = client._request("GET", "/api/part/22/")["category"]
     pk = client._request(
         "POST",
         "/api/part/",
         json={
-            "name": f"Scratch assembly {label} (screenshot test)",
+            "name": name,
             "IPN": ipn,
-            "description": "created by window_shot, deleted afterwards",
+            "revision": revision,
+            "description": description,
+            "keywords": SCRATCH_MARKER,
             "category": category,
             "assembly": True,
             "component": False,
@@ -408,7 +439,9 @@ def make_scratch(client: InvenTreeClient, label: str, **extra) -> tuple[int, str
 
 
 def drop_scratch(client: InvenTreeClient, pk: int) -> None:
-    """Remove a scratch assembly (unlock, empty its BOM, deactivate, delete)."""
+    """Remove a scratch assembly (unlock, empty its BOM, deactivate, delete); never a seeded part."""
+    if pk <= SEEDED_MAX_PK:
+        raise RuntimeError(f"refusing to delete seeded part {pk}")
     client._request("PATCH", f"/api/part/{pk}/", json={"locked": False})
     for item in client.get_bom(pk):
         client.delete_bom_item(item.pk)
@@ -469,21 +502,7 @@ def state_stale(s: Session) -> None:
 def state_report(s: Session) -> None:
     """Upload to a scratch assembly, show the report, then the "matches" state afterwards."""
     client = InvenTreeClient(s.url, s.token)
-    ipn = f"TEST-ASSY-{uuid.uuid4().hex[:8]}"
-    category = client._request("GET", "/api/part/22/")["category"]
-    pk = client._request(
-        "POST",
-        "/api/part/",
-        json={
-            "name": "Scratch assembly (screenshot test)",
-            "IPN": ipn,
-            "description": "created by window_shot, deleted afterwards",
-            "category": category,
-            "assembly": True,
-            "component": False,
-            "active": True,
-        },
-    )["pk"]
+    pk, _ipn = make_scratch(client, "ASSY")
     try:
         f = s.open(target=pk, link_unmatched_by_search=False, validate_after_upload=False)
         s.shot("before-upload")
@@ -500,11 +519,7 @@ def state_report(s: Session) -> None:
         s.shot("report-after")
     finally:
         s.close()
-        for item in client.get_bom(pk):
-            client.delete_bom_item(item.pk)
-        client._request("PATCH", f"/api/part/{pk}/", json={"active": False})
-        client._request("DELETE", f"/api/part/{pk}/")
-        print("scratch assembly removed")
+        drop_scratch(client, pk)
 
 
 def state_connect(s: Session) -> None:
@@ -597,6 +612,8 @@ def main() -> int:
     out = Path(args.out).resolve()
     app = wx.App()
     rc = 0
+    if not set(names) <= OFFLINE_STATES:
+        sweep_leftovers(InvenTreeClient(url, token))
     for name in names:
         s = Session(url, token, out)
         try:

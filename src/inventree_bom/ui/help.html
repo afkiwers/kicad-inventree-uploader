@@ -92,6 +92,12 @@ press <b>Refresh from board</b> in the plugin.</p>
   <a href="#existing">Existing BOMs</a>). A progress bar and <b>Cancel upload</b> appear while it runs. The result
   is the <a href="#report">upload report</a>.</li>
 </ol>
+<p><b>The Upload / Overwrite button explains itself.</b> Hover over it (also while it is greyed out) and a
+tooltip says in one sentence why it is off: no assembly chosen yet, no server address or token, the board or the
+server could not be read, the BOM is still loading, <i>nothing to upload: the InvenTree BOM already matches the
+board</i>, a block (see <a href="#blocks">What blocks an upload</a>) or an upload already running. The same reason
+is written in the status line at the bottom, for keyboard users. When the button is on, the tooltip says what it will
+do (<i>Adds 30 lines to PCBA-X Rev A</i>, <i>Overwrites PCBA-X: +2 added, ~1 changed, −0 removed</i>).</p>
 <p>The other buttons: <b>Refresh from board</b> reads KiCad again and looks the IDs up again (use it after you
 changed the board or the schematic); <b>Copy BOM as CSV</b> copies the board's side of the table (IPN, name,
 quantity, references, value, footprint, status, note; server-only rows are left out) to the clipboard. Settings
@@ -121,13 +127,15 @@ are not uploaded.</p>
 <tr><td valign='top'>✗ Unmatched</td><td bgcolor="#ECECEC"><font color="#A8202F">grey, red text</font></td><td valign='top'>Board parts without an InvenTree part (no ID, not found, ambiguous). They are skipped. See <a href="#unmatched">Unmatched parts</a>.</td></tr>
 <tr><td valign='top'>✗ Error</td><td bgcolor="#F9D6DA"><font color="#A8202F">red, red text</font></td><td valign='top'>The line cannot be written, for example the part is the target assembly itself. It blocks the upload; see <a href="#blocks">What blocks an upload</a>.</td></tr>
 <tr><td valign='top'>○ Skipped</td><td bgcolor="#F4F4F4"><font color="#6E6E6E">dim grey</font></td><td valign='top'>A board part that is not in the BOM (DNP, excluded, board-only). Shown only in the Skipped view. See <a href="#skipped">DNP, excluded and board-only footprints</a>.</td></tr>
+<tr><td valign='top'>○ Ignored</td><td bgcolor="#F4F4F4"><font color="#6E6E6E">dim grey</font></td><td valign='top'>A board part you told the window to ignore because it has no part in InvenTree (a jumper). Shown only in the Skipped view. See <a href="#unmatched-ignore">Ignore</a>.</td></tr>
 <tr><td valign='top'>? Not checked</td><td bgcolor="#F2F2F2"><font color="#707070">grey</font></td><td valign='top'>InvenTree could not be asked (the banner says why); the board's parts are listed grouped by their ID but not looked up.</td></tr>
 </table>
 <p>A status followed by <i>· linked</i> means you picked the InvenTree part by hand for this upload; <i>· +included</i>
 means a skipped part was put into this upload by hand (see <a href="#skipped">below</a>).</p>
 <p><b>Right-click</b> a row (or press the menu key or Shift+F10) for its menu: <i>Include in this upload anyway</i> /
 <i>Don't include</i> for skipped parts, <i>Link part…</i> for an unmatched row (greyed out with a hint while the
-setting is off) and <i>Copy reference</i>. Several rows can be selected (Ctrl or Shift click) and included at
+setting is off), <i>Ignore JP1 (no part in InvenTree)</i> / <i>Stop ignoring</i> (see <a href="#unmatched-ignore">Ignore</a>)
+and <i>Copy reference</i>. Several rows can be selected (Ctrl or Shift click) and included at
 once.</p>
 <p><b>The banner</b> above the table says in words what is going on: blue for information (<i>choose an assembly</i>,
 <i>loading</i>), green when the InvenTree BOM already matches the board, yellow when there are differences or a
@@ -256,7 +264,7 @@ you can compare both outcomes before pressing <b>Overwrite</b>. With no unmatche
 confirmed; see <a href="#blocks-stale">Somebody changed the BOM meanwhile</a>.</p>
 
 <hr><a name="blocks"></a><h3>What blocks an upload</h3>
-<p>A block shows as a red banner, <b>Upload BOM</b> is greyed and its tooltip gives the reason. Nothing is written
+<p>A block shows as a red banner, <b>Upload BOM</b> is greyed and its tooltip (and the status line) gives the reason. Nothing is written
 while a block stands.</p>
 <ul>
 <li><b>Two footprints with one designator</b> (<i>R1 is used by 2 footprints</i>): the quantities would be wrong.
@@ -295,6 +303,27 @@ part and the row shows <i>· linked</i>.</p>
 <li><b>Unlink</b> takes it back (every link you made to that same InvenTree part).</li>
 <li>With the option off the button is disabled and its tooltip says so. It is also disabled for rows that are not
   unmatched.</li>
+</ul>
+
+<a name="unmatched-ignore"></a><h4>Ignore: parts that have no part in InvenTree</h4>
+<p>Some footprints never have an InvenTree part: a solder jumper (JP1), a test point, a logo. Right-click the row
+(unmatched or skipped; several rows at once work too) and choose <i>Ignore JP1 (no part in InvenTree)</i> /
+<i>Ignore 3 parts (no part in InvenTree)</i>. KiCad is not changed.</p>
+<ul>
+<li>Ignored parts leave <b>Unmatched</b> and <b>Problems</b> and every count that drives a warning: they no longer
+  show as <i>unmatched (skipped)</i>, and they no longer pre-tick <i>Don't remove or reduce existing lines</i> in
+  the confirmation. The summary line says <i>· N ignored</i>.</li>
+<li>They are listed in the <b>Skipped</b> view as <i>○ Ignored</i> with the reason <i>ignored by you</i>, in the
+  overwrite confirmation (<i>ignored by you (no part in InvenTree)</i>) and in the upload report under
+  <i>Ignored</i>, apart from <i>Not uploaded</i>.</li>
+<li><b>Remembered for this board, permanently</b>: the designators are stored in <code>settings.json</code> (key
+  <code>ignored_parts</code>, per board file, in your user settings folder outside the plugin folder), so they
+  survive restarts and plugin updates. Another board starts with none.</li>
+<li><b>Undo:</b> right-click an ignored row (Skipped view) and choose <i>Stop ignoring JP1</i>, or <i>Clear ignored
+  parts (N)</i> in the Skipped view's menu to take every mark off this board at once.</li>
+<li><b>If an ignored part later gets an InvenTree ID that resolves</b>, it is <i>not</i> ignored any more in
+  effect: it is uploaded like any part, and its line carries the warning <i>JP1 marked as ignored but now has an
+  InvenTree part</i>. The mark stays in the settings until you choose <i>Stop ignoring</i> on that line.</li>
 </ul>
 
 <hr><a name="report"></a><h3>The upload report</h3>

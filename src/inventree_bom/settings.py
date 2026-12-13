@@ -17,8 +17,10 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import sys
 import tempfile
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -51,6 +53,9 @@ class Settings:
     verify_tls: bool = True
     timeout_s: float = 15.0
     last_targets: dict[str, int] = field(default_factory=dict)
+    # Designators the user told the window to ignore (jumpers, test points: board parts that have no InvenTree
+    # part), per board; keyed like ``last_targets`` (see :func:`board_key`). KiCad is never changed.
+    ignored_parts: dict[str, list[str]] = field(default_factory=dict)
     # Plain-http server addresses (not on this computer) whose unencrypted token transfer the user accepted.
     insecure_confirmed: list[str] = field(default_factory=list)
     win_x: int | None = None
@@ -66,6 +71,29 @@ class Settings:
     def get_last_target(self, board_path: str | os.PathLike[str]) -> int | None:
         """Return the assembly last chosen for ``board_path``, or None."""
         return self.last_targets.get(board_key(board_path))
+
+    def get_ignored(self, board_path: str | os.PathLike[str]) -> frozenset[str]:
+        """Return the designators ignored for ``board_path`` (empty when none)."""
+        return frozenset(self.ignored_parts.get(board_key(board_path), ()))
+
+    def set_ignored(self, board_path: str | os.PathLike[str], refs: Iterable[str]) -> None:
+        """Store the ignored designators of ``board_path`` (none: the board's entry is dropped).
+
+        The dict is replaced, not changed in place, so a worker thread saving the settings at this moment
+        never sees it change under it.
+        """
+        key = board_key(board_path)
+        updated = {k: v for k, v in self.ignored_parts.items() if k != key}
+        cleaned = _clean_refs(refs)
+        if cleaned:
+            updated[key] = cleaned
+        self.ignored_parts = updated
+
+
+def _clean_refs(refs: Iterable[object]) -> list[str]:
+    """Distinct, stripped, non-blank string designators in natural order (``R2`` before ``R10``)."""
+    unique = {r.strip() for r in refs if isinstance(r, str) and r.strip()}
+    return sorted(unique, key=lambda t: [int(x) if x.isdigit() else x.lower() for x in re.split(r"(\d+)", t)])
 
 
 def board_key(board_path: str | os.PathLike[str]) -> str:
@@ -179,6 +207,11 @@ def _from_dict(data: dict) -> Settings:
                     for k, v in value.items()
                     if isinstance(v, int) and not isinstance(v, bool)
                 }
+            elif f.name == "ignored_parts":
+                if not isinstance(value, dict):
+                    raise ValueError("not an object")
+                cleaned = {board_key(k): _clean_refs(v) for k, v in value.items() if isinstance(v, list)}
+                value = {k: v for k, v in cleaned.items() if v}
             elif f.name.startswith("win_") and f.name != "win_maximised":
                 if value is not None and (not isinstance(value, int) or isinstance(value, bool)):
                     raise ValueError("not an integer")

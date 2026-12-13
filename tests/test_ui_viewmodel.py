@@ -119,7 +119,7 @@ def test_primary_button_states():
     )
     base = dict(busy=False, uploading=False, has_result=True, has_target=True, has_error=False)
     assert vm.primary_button(**base, diff=empty) == vm.ButtonState(
-        "Upload BOM", True, "Create 3 BOM lines on the assembly."
+        "Upload BOM", True, "Adds 3 lines to the assembly."
     )
     over = vm.primary_button(**base, diff=full)
     assert over.label.startswith("Overwrite BOM") and over.enabled and over.warning

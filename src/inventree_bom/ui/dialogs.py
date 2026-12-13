@@ -238,6 +238,8 @@ class ReportDialog(wx.Dialog):
         summary = report.summary()
         if report.included:
             summary += f", {len(report.included)} included manually"
+        if report.ignored:
+            summary += f", {len(report.ignored)} ignored"
         if report.skipped:
             summary += f", {len(report.skipped)} not uploaded"
         if report.kept:
@@ -294,6 +296,14 @@ class ReportDialog(wx.Dialog):
             for text in report.included:
                 what, _sep, why = text.partition(": ")
                 idx = self.list.InsertItem(self.list.GetItemCount(), "included")
+                self.list.SetItem(idx, 2, what)
+                self.list.SetItem(idx, 5, why)
+                self.list.SetItemTextColour(idx, wx.Colour(pal.grey_soft))
+        if report.ignored:
+            self._heading_row(f"Ignored, no part in InvenTree ({len(report.ignored)})")
+            for text in report.ignored:
+                what, _sep, why = text.partition(": ")
+                idx = self.list.InsertItem(self.list.GetItemCount(), "ignored")
                 self.list.SetItem(idx, 2, what)
                 self.list.SetItem(idx, 5, why)
                 self.list.SetItemTextColour(idx, wx.Colour(pal.grey_soft))

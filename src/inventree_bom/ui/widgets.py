@@ -10,18 +10,14 @@ import wx
 from wx.lib.wordwrap import wordwrap
 
 from ..models import PartInfo
+from . import colours
 from .dpi import px
 from .worker import Runner
 
 log = logging.getLogger("inventree_bom.ui")
 
 # Banner colours: (background, border, text). Light tints with dark text so they read on any system theme.
-BANNER_COLOURS = {
-    "info": ("#E6F0FA", "#9CC3E8", "#14395E"),
-    "warn": ("#FFF4CE", "#E5C25C", "#4D3B00"),
-    "error": ("#FDE7E9", "#E8909A", "#6B0F1A"),
-    "ok": ("#E3F5E1", "#8CCB88", "#14471A"),
-}
+BANNER_COLOURS = colours.LIGHT.banners  # the light variant; the banner picks the current one (colours.py)
 SEARCH_DEBOUNCE_MS = 250
 
 
@@ -129,7 +125,7 @@ class BannerPanel(wx.Panel):
 
     def show_banner(self, kind: str, text: str, actions: tuple[str, ...] = ()) -> None:
         """Show ``text`` in the colours of ``kind`` with one button per action id."""
-        bg, _border, fg = BANNER_COLOURS[kind]
+        bg, _border, fg = colours.palette().banners[kind]
         self._kind = kind
         self.SetBackgroundColour(bg)
         self._text.SetBackgroundColour(bg)
@@ -160,7 +156,7 @@ class BannerPanel(wx.Panel):
     def _on_paint(self, _event: wx.PaintEvent) -> None:
         """Draw the background and a 1 px border in the kind's colour."""
         dc = wx.AutoBufferedPaintDC(self)
-        bg, border, _fg = BANNER_COLOURS[self._kind]
+        bg, border, _fg = colours.palette().banners[self._kind]
         w, h = self.GetClientSize()
         dc.SetBackground(wx.Brush(bg))
         dc.Clear()
@@ -212,7 +208,7 @@ class PartSearchBox(wx.Panel):
         self.search.SetDescriptiveText(placeholder)
         self.search.ShowCancelButton(True)
         self.status = wx.StaticText(self, label="")
-        self.status.SetForegroundColour(wx.Colour(96, 96, 96))
+        self.status.SetForegroundColour(wx.Colour(colours.palette().grey_soft))
         self.list = wx.ListCtrl(self, style=wx.LC_REPORT | wx.LC_SINGLE_SEL | wx.BORDER_SIMPLE)
         for i, (title, w) in enumerate(
             (("IPN", px(150)), ("Name", px(230)), ("Rev", px(50)), ("Description", px(380)))
@@ -382,7 +378,8 @@ class PartSearchBox(wx.Panel):
 
     def _show_status(self, text: str, error: bool = False) -> None:
         """Set the small line under the field."""
-        self.status.SetForegroundColour(wx.Colour(160, 32, 48) if error else wx.Colour(96, 96, 96))
+        pal = colours.palette()
+        self.status.SetForegroundColour(wx.Colour(pal.error_text if error else pal.grey_soft))
         self.status.SetLabel(text)
         self.status.Show()
         self._relayout()
@@ -505,3 +502,155 @@ def info_button(parent: wx.Window, tip: str, topic: str, anchor: str = "") -> wx
 
     info.Bind(wx.EVT_BUTTON, show)
     return info
+
+
+class Badge(wx.Control):
+    """A pill-shaped button: rounded, tinted in one hue, small bold text.
+
+    It reacts to the mouse (hover, pressed), takes the keyboard focus (a ring is drawn while it has it;
+    Space or Enter press it), shows a tooltip and sends ``wx.EVT_BUTTON`` like a ``wx.Button``, so
+    ``Bind(wx.EVT_BUTTON, ...)`` works. Sizes are in DIP (``FromDIP``).
+    """
+
+    PAD_X, PAD_Y = 11, 4  # DIP
+
+    def __init__(self, parent: wx.Window, label: str, hue: str, tip: str = "") -> None:
+        """A badge with ``label`` in the colour ``hue`` (``#rrggbb``) and the tooltip ``tip``."""
+        super().__init__(parent, style=wx.BORDER_NONE | wx.WANTS_CHARS)
+        self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
+        self._label = label
+        self._hue = hue
+        self._hover = False
+        self._down = False
+        self.SetName(label)
+        self.SetLabel(label)
+        if tip:
+            self.SetToolTip(tip)
+        self.SetCursor(wx.Cursor(wx.CURSOR_HAND))
+        for evt, fn in (
+            (wx.EVT_PAINT, self._paint),
+            (wx.EVT_ENTER_WINDOW, lambda _e: self._set(hover=True)),
+            (wx.EVT_LEAVE_WINDOW, lambda _e: self._set(hover=False)),
+            (wx.EVT_LEFT_DOWN, self._left_down),
+            (wx.EVT_LEFT_UP, self._left_up),
+            (wx.EVT_MOUSE_CAPTURE_LOST, lambda _e: self._set(down=False)),
+            (wx.EVT_KEY_DOWN, self._key_down),
+            (wx.EVT_KEY_UP, self._key_up),
+            (wx.EVT_SET_FOCUS, lambda _e: self.Refresh()),
+            (wx.EVT_KILL_FOCUS, lambda _e: self.Refresh()),
+        ):
+            self.Bind(evt, fn)
+        self.SetInitialSize()
+
+    def AcceptsFocus(self) -> bool:  # noqa: N802 - wx hook
+        """A badge takes the keyboard focus (Tab reaches it) while it is shown and enabled."""
+        return self.IsShown() and self.IsEnabled()
+
+    def Enable(self, enable: bool = True) -> bool:  # noqa: N802 - wx API
+        """Enable or disable the badge (a disabled one is drawn grey and ignores the mouse)."""
+        changed = super().Enable(enable)
+        if not enable:
+            self._down = self._hover = False
+        self.Refresh()
+        return changed
+
+    def _font(self) -> wx.Font:
+        """Small bold text: the control's font, bold, a little smaller."""
+        return wx.Font(self.GetFont()).Bold().Scaled(0.92)
+
+    def DoGetBestSize(self) -> wx.Size:  # noqa: N802 - wx hook
+        """The text plus the padding (measured with the bold font)."""
+        dc = wx.ClientDC(self)
+        dc.SetFont(self._font())
+        tw, th = dc.GetTextExtent(self._label)
+        return wx.Size(tw + 2 * self.FromDIP(self.PAD_X), th + 2 * self.FromDIP(self.PAD_Y))
+
+    def _set(self, hover: bool | None = None, down: bool | None = None) -> None:
+        """Change the hover / pressed state and redraw when it changed."""
+        if hover is not None and hover != self._hover:
+            self._hover = hover
+            self.Refresh()
+        if down is not None and down != self._down:
+            self._down = down
+            self.Refresh()
+
+    def _fire(self) -> None:
+        """Send the button event (as a ``wx.Button`` would)."""
+        evt = wx.CommandEvent(wx.wxEVT_BUTTON, self.GetId())
+        evt.SetEventObject(self)
+        self.GetEventHandler().ProcessEvent(evt)
+
+    def _left_down(self, evt: wx.MouseEvent) -> None:
+        """Pressed: take the focus and the mouse until the button is released."""
+        if not self.IsEnabled():
+            return
+        self.SetFocus()
+        self._set(down=True)
+        if not self.HasCapture():
+            self.CaptureMouse()
+
+    def _left_up(self, evt: wx.MouseEvent) -> None:
+        """Released: when the pointer is still over the badge, it was clicked."""
+        if self.HasCapture():
+            self.ReleaseMouse()
+        was_down = self._down
+        self._set(down=False)
+        inside = self.GetClientRect().Contains(evt.GetPosition())
+        self._set(hover=inside)
+        if was_down and inside and self.IsEnabled():
+            self._fire()
+
+    def _key_down(self, evt: wx.KeyEvent) -> None:
+        """Space or Enter press the badge (it fires when the key is released); Tab etc. go on."""
+        if evt.GetKeyCode() in (wx.WXK_SPACE, wx.WXK_RETURN, wx.WXK_NUMPAD_ENTER) and self.IsEnabled():
+            self._set(down=True)
+        else:
+            evt.Skip()
+
+    def _key_up(self, evt: wx.KeyEvent) -> None:
+        """The key came up: fire when the badge was pressed by the keyboard."""
+        if (
+            self._down
+            and not self.HasCapture()
+            and evt.GetKeyCode() in (wx.WXK_SPACE, wx.WXK_RETURN, wx.WXK_NUMPAD_ENTER)
+        ):
+            self._set(down=False)
+            self._fire()
+        else:
+            evt.Skip()
+
+    def _paint(self, _evt: wx.PaintEvent) -> None:
+        """Draw the pill: tinted fill and outline, the label centred, a focus ring outside while focused."""
+        from .tabbook import badge_fill_colours, colour, palette_for
+
+        dc = wx.AutoBufferedPaintDC(self)
+        pal = palette_for(self.GetParent().GetBackgroundColour())
+        dc.SetBackground(wx.Brush(colour(pal.bg)))
+        dc.Clear()
+        gc = wx.GraphicsContext.Create(dc)
+        if gc is None:
+            return
+        w, h = self.GetClientSize()
+        state = (
+            "disabled"
+            if not self.IsEnabled()
+            else "pressed"
+            if self._down
+            else "hover"
+            if self._hover
+            else "normal"
+        )
+        fill, text, outline = badge_fill_colours(self._hue, state, pal)
+        ring = self.FromDIP(2) if self.HasFocus() else 0
+        gc.SetBrush(wx.Brush(colour(fill)))
+        gc.SetPen(wx.Pen(colour(outline), 1))
+        gc.DrawRoundedRectangle(
+            ring + 0.5, ring + 0.5, w - 2 * ring - 1, h - 2 * ring - 1, (h - 2 * ring - 1) / 2
+        )
+        if ring:
+            gc.SetBrush(wx.TRANSPARENT_BRUSH)
+            gc.SetPen(wx.Pen(colour(pal.accent), max(1, self.FromDIP(1))))
+            gc.DrawRoundedRectangle(0.5, 0.5, w - 1, h - 1, (h - 1) / 2)
+        gc.SetFont(self._font(), colour(text))
+        tw, th = gc.GetTextExtent(self._label)[:2]
+        gc.DrawText(self._label, (w - tw) / 2, (h - th) / 2)

@@ -8,6 +8,7 @@ import wx
 
 from ..models import PartInfo
 from ..sync import StepStatus, UploadReport
+from . import colours
 from . import viewmodel as vm
 from .dpi import clamp_to_display, px
 from .icons import set_window_icon
@@ -61,7 +62,7 @@ class LinkDialog(wx.Dialog):
         note = wx.StaticText(
             self, label="The link is used for this upload only; nothing is written back to KiCad."
         )
-        note.SetForegroundColour(wx.Colour(96, 96, 96))
+        note.SetForegroundColour(wx.Colour(colours.palette().grey_soft))
         sizer.Add(note, 0, wx.LEFT | wx.RIGHT, px(12))
         btns = wx.StdDialogButtonSizer()
         self.ok = wx.Button(self, wx.ID_OK, "Link part")
@@ -128,10 +129,11 @@ class ConfirmOverwriteDialog(wx.Dialog):
         sizer.Add(head, 0, wx.ALL, px(14))
         if warning:
             box = wx.Panel(self)
-            box.SetBackgroundColour(wx.Colour("#FFF1BD"))
+            pal = colours.palette()
+            box.SetBackgroundColour(wx.Colour(pal.notice_bg))
             inner = wx.BoxSizer(wx.VERTICAL)
             text = wx.StaticText(box, label="\u26a0 " + warning)
-            text.SetForegroundColour(wx.Colour("#4D3B00"))
+            text.SetForegroundColour(wx.Colour(pal.notice_fg))
             text.SetFont(text.GetFont().Bold())
             text.Wrap(width - px(24))
             inner.Add(text, 0, wx.ALL, px(8))
@@ -140,7 +142,7 @@ class ConfirmOverwriteDialog(wx.Dialog):
             lines = [f"\u2022 {x}" for x in shown[:6]] + ([f"\u2022 ... and {more} more"] if more > 0 else [])
             if lines:
                 items = wx.StaticText(box, label="\n".join(lines))
-                items.SetForegroundColour(wx.Colour("#4D3B00"))
+                items.SetForegroundColour(wx.Colour(pal.notice_fg))
                 items.Wrap(width - px(24))
                 inner.Add(items, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, px(8))
             box.SetSizer(inner)
@@ -172,7 +174,7 @@ class ConfirmOverwriteDialog(wx.Dialog):
         btns.AddStretchSpacer()
         cancel = wx.Button(self, wx.ID_CANCEL, "Cancel")
         ok = wx.Button(self, wx.ID_OK, "Overwrite")
-        ok.SetForegroundColour(wx.Colour(150, 20, 20))
+        ok.SetForegroundColour(wx.Colour(colours.palette().danger_button))
         btns.Add(cancel, 0, wx.RIGHT, px(8))
         btns.Add(ok, 0)
         sizer.Add(btns, 0, wx.ALL | wx.EXPAND, px(14))
@@ -230,7 +232,8 @@ class ReportDialog(wx.Dialog):
         font = head.GetFont().Bold()
         font.SetPointSize(font.GetPointSize() + 2)
         head.SetFont(font)
-        head.SetForegroundColour(wx.Colour(20, 110, 40) if ok else wx.Colour(170, 30, 40))
+        pal = colours.palette()
+        head.SetForegroundColour(wx.Colour(pal.report_ok if ok else pal.report_failed))
         sizer.Add(head, 0, wx.ALL, px(12))
         summary = report.summary()
         if report.skipped:
@@ -265,9 +268,9 @@ class ReportDialog(wx.Dialog):
             ):
                 self.list.SetItem(idx, col, val)
             if s.status is StepStatus.FAILED:
-                self.list.SetItemTextColour(idx, wx.Colour(170, 30, 40))
+                self.list.SetItemTextColour(idx, wx.Colour(pal.report_failed))
             elif s.status is StepStatus.NOT_DONE:
-                self.list.SetItemTextColour(idx, wx.Colour(120, 120, 120))
+                self.list.SetItemTextColour(idx, wx.Colour(pal.grey_faint))
         # Groups after the uploaded lines, each under a heading row; a skipped entry reads
         # "refs (id): reason", so the board part goes into the Part column and the reason into Message.
         if report.kept:
@@ -277,13 +280,13 @@ class ReportDialog(wx.Dialog):
                 idx = self.list.InsertItem(self.list.GetItemCount(), "kept")
                 self.list.SetItem(idx, 2, what)
                 self.list.SetItem(idx, 5, why)
-                self.list.SetItemTextColour(idx, wx.Colour(96, 96, 96))
+                self.list.SetItemTextColour(idx, wx.Colour(pal.grey_soft))
         if report.unchanged:
             self._heading_row(f"Unchanged ({len(report.unchanged)})")
             for text in report.unchanged:
                 idx = self.list.InsertItem(self.list.GetItemCount(), "unchanged")
                 self.list.SetItem(idx, 2, text)
-                self.list.SetItemTextColour(idx, wx.Colour(96, 96, 96))
+                self.list.SetItemTextColour(idx, wx.Colour(pal.grey_soft))
         if report.skipped:
             self._heading_row(f"Not uploaded ({len(report.skipped)})")
             for text in report.skipped:
@@ -291,7 +294,7 @@ class ReportDialog(wx.Dialog):
                 idx = self.list.InsertItem(self.list.GetItemCount(), "not uploaded")
                 self.list.SetItem(idx, 2, what)
                 self.list.SetItem(idx, 5, why)
-                self.list.SetItemTextColour(idx, wx.Colour(150, 90, 0))
+                self.list.SetItemTextColour(idx, wx.Colour(pal.report_skipped))
         self.list.Bind(wx.EVT_SIZE, lambda e: (e.Skip(), wx.CallAfter(self._fit_columns)))
         sizer.Add(self.list, 1, wx.ALL | wx.EXPAND, px(12))
 
@@ -320,7 +323,7 @@ class ReportDialog(wx.Dialog):
         """Add a bold grey row that starts a group of the report."""
         idx = self.list.InsertItem(self.list.GetItemCount(), text)
         self.list.SetItemFont(idx, self.list.GetFont().Bold())
-        self.list.SetItemBackgroundColour(idx, wx.Colour("#EEF0F3"))
+        self.list.SetItemBackgroundColour(idx, wx.Colour(colours.palette().group_bg))
 
     def _fit_columns(self) -> None:
         """Fit the Message column to the dialog width (no horizontal scrollbar)."""

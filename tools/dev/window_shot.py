@@ -2,9 +2,10 @@
 
     .venv/Scripts/python tools/dev/window_shot.py --states diff,report --out out/shots
 
-States: settings, first-run, search, empty-target, diff, link, confirm, report, error, help (``--states all``
-runs them all). ``help`` needs no server: it saves the help window in both modes (modern browser view and the
-classic wx.html fallback) and both themes as help-<mode>-<theme>.png.
+States: settings, first-run, search, empty-target, diff, problems, changes, link, confirm, report, error,
+help (``--states all`` runs them all). ``--dark``: the system's dark appearance. ``help`` needs no server:
+it saves the help window in both modes (modern browser view and the classic wx.html fallback)
+and both themes as help-<mode>-<theme>.png.
 Safety: the settings live in a TEMPORARY folder (INVENTREE_BOM_CONFIG_DIR), the token of
 dev/.env.test reaches the window only through an in-memory keyring backend, nothing is written next to the
 user's real settings, and the scratch states (report, locked, stale) create demo assemblies that look like
@@ -43,6 +44,7 @@ import wx  # noqa: E402
 from inventree_bom import settings as st  # noqa: E402
 from inventree_bom.inventree_api import InvenTreeClient  # noqa: E402
 from inventree_bom.ui import dialogs  # noqa: E402
+from inventree_bom.ui import viewmodel as vm  # noqa: E402
 from inventree_bom.ui.dpi import px  # noqa: E402
 from inventree_bom.ui.main_frame import MainFrame, StartOptions  # noqa: E402
 
@@ -54,6 +56,8 @@ ALL_STATES = [
     "search",
     "empty-target",
     "diff",
+    "problems",
+    "changes",
     "link",
     "confirm",
     "report",
@@ -329,6 +333,34 @@ def state_diff(s: Session) -> None:
     s.shot("diff-ambiguous")
 
 
+def _select_row(f: MainFrame, pick: Callable[[object], bool]) -> None:
+    """Select (and scroll to) the first row of the shown list that ``pick`` accepts."""
+    for i, r in enumerate(f.view_rows):
+        if pick(r):
+            f.list.Select(i)
+            f.list.EnsureVisible(i)
+            break
+    pump(0.5)
+
+
+def state_problems(s: Session) -> None:
+    """The Problems filter, the ambiguous IPN (two parts) selected: problems.png."""
+    f = s.open(target=22)
+    f._set_filter(vm.FilterMode.PROBLEMS)
+    pump(0.4)
+    _select_row(f, lambda r: r.ipn == "PCBA-DEMO")
+    s.shot("problems")
+
+
+def state_changes(s: Session) -> None:
+    """The Changes filter, the removed server line selected: changes.png."""
+    f = s.open(target=22)
+    f._set_filter(vm.FilterMode.CHANGES)
+    pump(0.4)
+    _select_row(f, lambda r: r.status.name == "REMOVED")
+    s.shot("changes")
+
+
 def state_link(s: Session) -> None:
     """Linking on: the link dialog for an unmatched row, then the row after linking."""
     f = s.open(target=22, link_unmatched_by_search=True)
@@ -586,6 +618,8 @@ STATES = {
     "search": state_search,
     "empty-target": state_empty_target,
     "diff": state_diff,
+    "problems": state_problems,
+    "changes": state_changes,
     "link": state_link,
     "confirm": state_confirm,
     "report": state_report,
@@ -603,6 +637,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--states", default="all", help="comma separated list, or 'all'")
     ap.add_argument("--out", default="out/shots")
+    ap.add_argument("--dark", action="store_true", help="run the window in the system's dark appearance")
     args = ap.parse_args()
     names = ALL_STATES if args.states == "all" else [n.strip() for n in args.states.split(",")]
     unknown = [n for n in names if n not in STATES]
@@ -612,6 +647,8 @@ def main() -> int:
     url, token = ("http://127.0.0.1:1", "") if set(names) <= OFFLINE_STATES else load_env()
     out = Path(args.out).resolve()
     app = wx.App()
+    if args.dark:
+        app.SetAppearance(wx.App.Appearance.Dark)
     rc = 0
     if not set(names) <= OFFLINE_STATES:
         sweep_leftovers(InvenTreeClient(url, token))

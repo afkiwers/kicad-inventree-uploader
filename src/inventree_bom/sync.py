@@ -68,6 +68,8 @@ class UploadReport:
     kept: list[str] = field(default_factory=list)  # server lines left alone on purpose (add-and-update mode)
     # Board parts the user put into this upload by hand ("SH1: included manually though excluded ...").
     included: list[str] = field(default_factory=list)
+    # Board parts the user chose to ignore (no part in InvenTree): neither uploaded nor "not uploaded".
+    ignored: list[str] = field(default_factory=list)
     cancelled: bool = False
     validated: bool | None = None  # None: not requested / not attempted
     validate_message: str = ""
@@ -145,6 +147,8 @@ class UploadReport:
             lines += ["## Unchanged", ""] + [f"- {_md(u)}" for u in self.unchanged] + [""]
         if self.included:
             lines += ["## Included manually", ""] + [f"- {_md(u)}" for u in self.included] + [""]
+        if self.ignored:
+            lines += ["## Ignored (no part in InvenTree)", ""] + [f"- {_md(u)}" for u in self.ignored] + [""]
         if self.skipped:
             lines += ["## Not uploaded", ""] + [f"- {_md(u)}" for u in self.skipped] + [""]
         return "\n".join(lines)
@@ -159,6 +163,7 @@ class UploadReport:
         ]
         rows += [["none", u, "", "", "unchanged", ""] for u in self.unchanged]
         rows += [["none", u, "", "", "included manually", ""] for u in self.included]
+        rows += [["none", u, "", "", "ignored", ""] for u in self.ignored]
         rows += [["none", u, "", "", "skipped", ""] for u in self.skipped]
         rows += [["none", u, "", "", "kept", ""] for u in self.kept]
         for row in rows:
@@ -183,6 +188,13 @@ def skipped_from(result: BomResult | None) -> list[str]:
     out = [f"{', '.join(u.refs)} ({u.key or u.value or '?'}): {u.reason}" for u in result.unmatched]
     out += [f"{s.ref}: {s.reason}" for s in result.skipped]
     return out
+
+
+def ignored_from(result: BomResult | None) -> list[str]:
+    """Readable lines for the ignored parts: ``JP1: ignored by you (was unmatched, no ... field)``."""
+    if result is None:
+        return []
+    return [f"{s.ref}: ignored by you" + (f" (was {s.was})" if s.was else "") for s in result.ignored]
 
 
 _IN_KICAD = {
@@ -223,6 +235,7 @@ def apply(
         skipped=skipped_from(bom_result),
         kept=list(diff.kept),
         included=included_from(bom_result),
+        ignored=ignored_from(bom_result),
     )
     report.unchanged = [e.label for e in diff.unchanged]
     plan: list[tuple[str, DiffEntry]] = (

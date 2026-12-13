@@ -47,6 +47,9 @@ def storage_text(kind: str | None) -> str:
 
 # Option saves run on pool threads: one at a time, so the file always ends with the newest choice.
 _OPTION_SAVE_LOCK = threading.Lock()
+# Every background write of settings.json takes this lock (the options here, the window's ignored parts), so
+# two writes never interleave and the newest state wins.
+SETTINGS_SAVE_LOCK = _OPTION_SAVE_LOCK
 
 
 class SettingsPanel(wx.Panel):

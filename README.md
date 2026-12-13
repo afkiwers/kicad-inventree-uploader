@@ -113,6 +113,15 @@ server line is really a skipped part (say a shield can marked "Exclude from BOM"
 key / Shift+F10) and choose *Include in this upload anyway*: the part counts for this upload only, KiCad is not
 changed, and *Don't include* takes it out again. Unmatched rows offer *Link part…*, any row *Copy reference*.
 
+Parts that never have an InvenTree part (a solder jumper such as JP1, a test point) are handled with
+**Ignore JP1 (no part in InvenTree)** in the same menu (also for several selected rows: *Ignore 3 parts*). Ignored
+parts are no longer counted as unmatched, do not trigger the keep-existing default of the Overwrite confirmation, and
+appear in the Skipped view as *Ignored*, in the confirmation and in the report under *Ignored*. The choice is stored
+per board in `settings.json` (key `ignored_parts`, in your user settings folder, so it survives restarts and plugin
+updates). *Stop ignoring* in the menu takes a part back; *Clear ignored parts (N)* in the Skipped view's menu clears
+the board's list. If an ignored part later gets an InvenTree ID that resolves, it is uploaded and its line shows a
+warning. KiCad is never changed.
+
 ![The Skipped filter: every board part left out of the BOM, with its reason and how to include it](docs/img/skipped.png)
 
 ![A Removed line explained by an excluded board part; its context menu offers Include U2 anyway](docs/img/context-menu.png)
@@ -176,6 +185,12 @@ selected.
 ![The Changes filter: one changed, several added and one removed line](docs/img/changes.png)
 
 Lines that come from a parent template ("inherited") are listed apart and never removed.
+
+The **Upload BOM / Overwrite BOM...** button always explains itself: hover over it, even when it is greyed out
+(for example *Nothing to upload: the InvenTree BOM already matches the board*, *Choose the InvenTree assembly that gets
+the BOM first*, or a block's reason), and the tooltip gives one sentence. When it is on, it says what will happen
+(*Adds 30 lines to ...*, *Overwrites ...: +2 added, ~1 changed, −0 removed*). The status line at the bottom repeats the
+reason for keyboard users.
 
 ### 6. The Overwrite confirmation
 

@@ -25,7 +25,7 @@ from . import viewmodel as vm
 from .dialogs import ConfirmOverwriteDialog, LinkDialog, ReportDialog
 from .dpi import clamp_to_display, px
 from .icons import set_window_icon
-from .settings_panel import SettingsPanel
+from .settings_panel import SETTINGS_SAVE_LOCK, SettingsPanel
 from .tabbook import HUE_BOM, HUE_CHANGE, HUE_OPEN, HUE_SETTINGS, TabBook
 from .widgets import Badge, BannerPanel, PartSearchBox
 from .worker import Runner
@@ -358,7 +358,7 @@ class MainFrame(wx.Frame):
         self.csv_btn.Bind(wx.EVT_BUTTON, lambda _e: self.copy_csv())
         bar.Add(self.refresh_btn, 0, wx.RIGHT, px(8))
         bar.Add(self.csv_btn, 0, wx.RIGHT, px(16))
-        self.status_text = wx.StaticText(page, label="")
+        self.status_text = wx.StaticText(page, label="", style=wx.ST_ELLIPSIZE_END)
         self.status_text.SetForegroundColour(wx.Colour(colours.palette().grey))
         bar.Add(self.status_text, 1, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, px(10))
         self.gauge = wx.Gauge(page, range=100, size=(px(180), px(16)))
@@ -366,10 +366,17 @@ class MainFrame(wx.Frame):
         self.cancel_btn = wx.Button(page, label="Cancel upload")
         self.cancel_btn.Bind(wx.EVT_BUTTON, lambda _e: self._cancel_upload())
         bar.Add(self.cancel_btn, 0, wx.RIGHT, px(8))
-        self.primary = wx.Button(page, label="Upload BOM", size=(px(170), px(36)))
+        # The button sits in a panel of its own: on Windows a DISABLED button gets no mouse events, so its
+        # own tooltip never shows, while the panel around it still does. The tooltip (the reason it is off,
+        # or what it will do) is set on both (see _update_buttons).
+        self.primary_wrap = wx.Panel(page)
+        self.primary = wx.Button(self.primary_wrap, label="Upload BOM", size=(px(170), px(36)))
         self.primary.SetFont(self.primary.GetFont().Bold())
         self.primary.Bind(wx.EVT_BUTTON, lambda _e: self.on_primary())
-        bar.Add(self.primary, 0)
+        wrap_sizer = wx.BoxSizer(wx.VERTICAL)
+        wrap_sizer.Add(self.primary, 0)
+        self.primary_wrap.SetSizer(wrap_sizer)
+        bar.Add(self.primary_wrap, 0)
         root.Add(bar, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, px(12))
         page.SetSizer(root)
 
@@ -470,6 +477,11 @@ class MainFrame(wx.Frame):
     def board_key(self) -> str:
         """Key for the remembered target: the board file, or the dev-mode name."""
         return self.board_path or self.board_name or "board"
+
+    @property
+    def ignored_refs(self) -> frozenset[str]:
+        """The designators ignored for this board (stored in settings.json)."""
+        return self.settings.get_ignored(self.board_key)
 
     def _dev_mode(self) -> bool:
         """True when the parts come from a file or the options instead of KiCad."""
@@ -754,6 +766,7 @@ class MainFrame(wx.Frame):
                 include_dnp=s.include_dnp,
                 manual_links=self.manual_links,
                 force_include=frozenset(self.forced_refs),
+                ignore=self.ignored_refs,
             )
         else:
             self.result = None
@@ -938,10 +951,16 @@ class MainFrame(wx.Frame):
             diff=self.diff,
             has_error=self.error is not None,
             blocked=self.block.text if self.block else "",
+            configured=self._configured(),
+            loading_text=self.loading,
+            error_text=self.error.message if self.error else "",
+            target_label=vm.short_name(self.target) if self.target else "",
+            unsaved=bool(self.settings_page.dirty_fields()),
         )
         self.primary.SetLabel(state.label)
         self.primary.Enable(state.enabled)
         self.primary.SetToolTip(state.tooltip)
+        self.primary_wrap.SetToolTip(state.tooltip)  # the one that shows while the button is disabled
         self.primary.SetForegroundColour(
             wx.Colour(colours.palette().warn_button) if state.warning else wx.NullColour
         )
@@ -954,13 +973,20 @@ class MainFrame(wx.Frame):
         self.keep_link.Enable(not self.uploading)
         self.settings_page.set_locked(self.uploading)
         self.csv_btn.Enable(bool(self.all_rows))
+        # The status line also says why the button is off, so a keyboard user can read it without hovering.
+        why = ""
+        if not state.enabled and not self.uploading and not self.loading:
+            why = f"{state.label.rstrip('…')} is off: {state.tooltip}"
         if self.uploading:
             self.gauge.SetValue(int(self.progress.fraction * 100))
-            self.status_text.SetLabel(self.progress.text or "Uploading…")
+            text = self.progress.text or "Uploading…"
         elif self.last_report is not None and not self.loading:
-            self.status_text.SetLabel(f"Last upload: {self.last_report.summary()}")
+            text = f"Last upload: {self.last_report.summary()}"
+            text += f" · {why}" if why else ""
         else:
-            self.status_text.SetLabel("")
+            text = why
+        self.status_text.SetLabel(text)
+        self.status_text.SetToolTip(text)
         self.bom_page.Layout()
 
     # -- interaction ------------------------------------------------------------------------------------
@@ -1029,7 +1055,12 @@ class MainFrame(wx.Frame):
 
     def build_context_menu(self, rows: list[vm.DisplayRow]) -> wx.Menu | None:
         """The context menu for ``rows`` (None when nothing is offered); items run :meth:`run_action`."""
-        actions = vm.context_actions(rows, self.settings.link_unmatched_by_search and self._configured())
+        actions = vm.context_actions(
+            rows,
+            self.settings.link_unmatched_by_search and self._configured(),
+            len(self.settings.ignored_parts.get(st.board_key(self.board_key), ())),
+            self.filter_mode is vm.FilterMode.SKIPPED,
+        )
         if not actions:
             return None
         menu = wx.Menu()
@@ -1072,6 +1103,12 @@ class MainFrame(wx.Frame):
             self.uninclude_parts([r for row in rows for r in row.undo_refs])
         elif action == "link" and rows:
             self.link_selected()
+        elif action == "ignore":
+            self.ignore_parts([r for row in rows for r in row.ignore_refs])
+        elif action == "unignore":
+            self.unignore_parts([r for row in rows for r in row.unignore_refs])
+        elif action == "clear_ignored":
+            self.clear_ignored()
         elif action == "copy":
             self.copy_references(rows)
 
@@ -1088,6 +1125,44 @@ class MainFrame(wx.Frame):
             return
         self.forced_refs -= set(refs)
         self._rebuild()
+
+    def ignore_parts(self, refs: list[str]) -> None:
+        """Mark board parts as "no part in InvenTree": remembered for this board (KiCad is not changed)."""
+        if self.uploading or not refs:
+            return
+        self.forced_refs -= set(refs)
+        self._set_ignored(self.ignored_refs | set(refs))
+
+    def unignore_parts(self, refs: list[str]) -> None:
+        """Take the ignore mark off parts."""
+        if self.uploading or not refs:
+            return
+        self._set_ignored(self.ignored_refs - set(refs))
+
+    def clear_ignored(self) -> None:
+        """Take the ignore mark off every part of this board."""
+        if self.uploading:
+            return
+        self._set_ignored(frozenset())
+
+    def _set_ignored(self, refs: frozenset[str]) -> None:
+        """Store the board's ignored designators, show the effect at once and save in the background."""
+        self.settings.set_ignored(self.board_key, refs)
+        self._rebuild()
+        self._save_settings_async()
+
+    def _save_settings_async(self) -> None:
+        """Write the SAVED settings (never the Settings page's half-typed fields) on a worker thread.
+
+        The newest state at the time the worker runs is written, under the lock every settings write shares.
+        """
+
+        def work() -> None:
+            """Worker: ``settings.json``."""
+            with SETTINGS_SAVE_LOCK:
+                st.save(self.settings)
+
+        self._runner.run(work, None, lambda e: log.warning("could not save the ignored parts: %r", e))
 
     def copy_references(self, rows: list[vm.DisplayRow]) -> None:
         """Copy the designators of ``rows`` to the clipboard."""
@@ -1160,9 +1235,10 @@ class MainFrame(wx.Frame):
         )
         skipped = self.result.skipped
         forced = self.result.forced
+        ignored = self.result.ignored
         plans = {
-            False: vm.confirm_plan(self.diff, unmatched, skipped, forced),
-            True: vm.confirm_plan(keep_diff, unmatched, skipped, forced),
+            False: vm.confirm_plan(self.diff, unmatched, skipped, forced, ignored),
+            True: vm.confirm_plan(keep_diff, unmatched, skipped, forced, ignored),
         }
         warning, items = vm.confirm_warning(self.result, self.diff)
         show_keep = self.diff.at_risk > 0
@@ -1315,6 +1391,7 @@ class MainFrame(wx.Frame):
         """The Settings page says which of its fields have edits that are not saved (empty: none)."""
         if not self._closed and hasattr(self, "unsaved_banner"):
             self._update_unsaved_banner()
+            self._update_buttons()  # its tooltip mentions unsaved edits
             self.bom_page.Layout()
 
     def _update_unsaved_banner(self) -> None:
@@ -1335,7 +1412,12 @@ class MainFrame(wx.Frame):
         was_configured = self._configured()
         for key, pk in self.settings.last_targets.items():
             new.last_targets.setdefault(key, pk)
+        # Ignored parts only change in this window: its copy is the truth (a save in flight may be older).
+        ignored_moved = new.ignored_parts != self.settings.ignored_parts
+        new.ignored_parts = dict(self.settings.ignored_parts)
         self.settings = new
+        if ignored_moved:
+            self._save_settings_async()
         url_changed = new.server_url != old.server_url
         conn_changed = (new.verify_tls, new.timeout_s) != (old.verify_tls, old.timeout_s)
         if typed is not None:

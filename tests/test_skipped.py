@@ -144,10 +144,10 @@ def test_context_actions():
     res = build_lines([bp("C1", dnp=True), bp("X1"), bp("R1", pn="RES-10K")], "PN", {"RES-10K": RES})
     rows = vm.build_rows(res, None)
     sk = vm.skipped_rows(res)
-    assert [a.action for a in vm.context_actions(sk, False)] == ["include", "copy"]
+    assert [a.action for a in vm.context_actions(sk, False)] == ["include", "ignore", "copy"]
     assert vm.context_actions(sk, False)[0].label == "Include in this upload anyway"
     unmatched = [r for r in rows if r.kind is vm.RowKind.UNMATCHED]
-    (link, _copy) = vm.context_actions(unmatched, False)
+    (link, _ignore, _copy) = vm.context_actions(unmatched, False)
     assert link.action == "link" and not link.enabled and "Settings" in link.hint
     assert vm.context_actions(unmatched, True)[0].enabled
     assert vm.context_actions([], True) == []

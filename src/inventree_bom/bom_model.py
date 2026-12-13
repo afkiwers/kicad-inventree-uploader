@@ -102,6 +102,7 @@ def build_lines(
     include_dnp: bool = False,
     manual_links: dict[str, PartInfo] | None = None,
     force_include: frozenset[str] = frozenset(),
+    ignore: frozenset[str] = frozenset(),
 ) -> BomResult:
     """Group the board's parts into BOM lines.
 
@@ -111,6 +112,10 @@ def build_lines(
     ``force_include`` names designators of parts that would be skipped (excluded, DNP, not in the schematic)
     but are taken like any other part for this run; they are listed in :attr:`BomResult.forced`.
 
+    ``ignore`` names designators the user marked as "no part in InvenTree" (a jumper): such a part that would
+    be skipped or unmatched is listed in :attr:`BomResult.ignored` instead and counts as neither. A part that
+    now resolves to an InvenTree part is NOT ignored: it is uploaded and its line carries a warning.
+
     Always skipped: parts excluded from the BOM and parts not in the schematic. DNP parts are skipped unless
     ``include_dnp``. Matched parts are grouped by InvenTree part (two IDs naming one part merge).
     """
@@ -118,6 +123,8 @@ def build_lines(
     wanted = id_field.strip().lower()
     skipped: list[SkippedPart] = []
     forced: list[SkippedPart] = []
+    ignored: list[SkippedPart] = []
+    stale_ignored: list[str] = []
     warnings: list[str] = []
     errors: list[str] = []
     # Candidates: (part, key) after the skip rules.
@@ -141,6 +148,8 @@ def build_lines(
                 forced.append(entry)
                 kept.append((p, key))
                 seen_refs[p.ref] = seen_refs.get(p.ref, 0) + 1
+            elif p.ref in ignore:
+                ignored.append(_ignored(p, key, found, f"skipped: {reason.split(' (')[0]}"))
             else:
                 skipped.append(entry)
         else:
@@ -172,6 +181,11 @@ def build_lines(
                 reason = target.reason
             else:
                 reason = "not found"
+            if (
+                p.ref in ignore and p.ref not in force_include
+            ):  # the user's mark wins over a link made for the part's group
+                ignored.append(_ignored(p, key, None, f"unmatched, {reason}"))
+                continue
             group_id = key or f"{p.value} | {p.footprint}"
             link = manual_links.get(group_id)
             if link is not None:
@@ -204,6 +218,13 @@ def build_lines(
             line_warnings.append("part is inactive in InvenTree")
         if not part.component:
             line_warnings.append("part is not marked as a component in InvenTree")
+        stale = sorted((m.ref for m in members if m.ref in ignore), key=natural_key)
+        stale_ignored.extend(stale)
+        if stale:
+            line_warnings.append(
+                f"{', '.join(stale)} marked as ignored but now has an InvenTree part: uploaded anyway "
+                "(right-click, Stop ignoring, to remove the mark)"
+            )
         lines.append(
             BomLine(
                 part=part,
@@ -237,8 +258,23 @@ def build_lines(
         unmatched=unmatched_lines,
         skipped=skipped,
         forced=forced,
+        ignored=sorted(ignored, key=lambda s: natural_key(s.ref)),
+        stale_ignored=sorted(stale_ignored, key=natural_key),
         warnings=warnings,
         errors=errors,
+    )
+
+
+def _ignored(p: BoardPart, key: str, found: object, was: str) -> SkippedPart:
+    """Build the record of a part the user ignores; ``was`` says what it would be otherwise."""
+    return SkippedPart(
+        p.ref,
+        "ignored by you",
+        p.value,
+        p.footprint,
+        key,
+        found if isinstance(found, PartInfo) else None,
+        was,
     )
 
 

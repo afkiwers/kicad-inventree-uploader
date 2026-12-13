@@ -3,7 +3,9 @@
     .venv/Scripts/python tools/dev/window_shot.py --states diff,report --out out/shots
 
 States: settings, first-run, search, empty-target, diff, problems, changes, skipped, removed-explained,
-included, context-menu, unsaved, link, confirm, report, error, help (``--states all`` runs them all).
+included, context-menu, ignore-menu, ignored, tooltip, tooltip-enabled, unsaved, link, confirm, report, error,
+help (``--states all`` runs them all). ``tooltip*`` and the menus are screen grabs (a tooltip and a popup
+menu are windows of their own; the real mouse pointer is moved onto the button).
 ``--dark``: the system's dark appearance. ``help`` needs no server:
 it saves the help window in both modes (modern browser view and the classic wx.html fallback)
 and both themes as help-<mode>-<theme>.png.
@@ -63,6 +65,10 @@ ALL_STATES = [
     "removed-explained",
     "included",
     "context-menu",
+    "ignore-menu",
+    "ignored",
+    "tooltip",
+    "tooltip-enabled",
     "unsaved",
     "link",
     "confirm",
@@ -423,6 +429,119 @@ def state_context_menu(s: Session) -> None:
     pump(0.3)
 
 
+def board_with_jumper() -> list[dict]:
+    """The demo board plus a solder jumper JP1 that has no InvenTree ID (and never has a part)."""
+    parts = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    parts.append(
+        {
+            "ref": "JP1",
+            "value": "Jumper",
+            "footprint": "Jumper:SolderJumper-2_P1.3mm_Open_RoundedPad1.0x1.5mm",
+            "fields": {},
+            "dnp": False,
+            "exclude_from_bom": False,
+            "in_schematic": True,
+        }
+    )
+    return parts
+
+
+def grab_screen(f: MainFrame, name: str, s: Session, below: int = 90) -> None:
+    """Photograph the screen over the window (and ``below`` pixels under it) as ``name.png``."""
+    from PIL import ImageGrab
+
+    rect = f.GetScreenRect()
+    img = ImageGrab.grab(bbox=(rect.x, rect.y, rect.x + rect.width + 500, rect.y + rect.height + below))
+    path = s.out / f"{name}.png"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    img.save(path)
+    print("saved", path)
+
+
+def hover(f: MainFrame, widget: wx.Window) -> None:
+    """Put the real mouse pointer on ``widget`` and wait for its tooltip (also over a disabled button)."""
+    f.Raise()
+    pump(0.3)
+    pt = widget.ClientToScreen(wx.Point(widget.GetSize().width // 2, widget.GetSize().height // 2))
+    user32 = ctypes.windll.user32
+    for i in range(8):  # a few small moves: the tooltip starts from mouse movement over the window
+        user32.SetCursorPos(pt.x + (i % 3), pt.y)
+        pump(0.12)
+    pump(1.6)
+
+
+def state_tooltip(s: Session) -> None:
+    """The Overwrite button greyed out because the server BOM matches the board: hover shows the reason."""
+    client = InvenTreeClient(s.url, s.token)
+    pk, _ipn = make_scratch(client, "ASSY")
+    try:
+        f = s.open(target=pk, link_unmatched_by_search=False)
+        after_dialog(dialogs.ReportDialog, lambda dlg: dlg.EndModal(wx.ID_CLOSE), delay=600)
+        f.on_primary()
+        pump(until=lambda: f.idle and not f.loading and f.diff is not None and not f.diff.has_changes)
+        pump(0.6)
+        assert not f.primary.IsEnabled()
+        hover(f, f.primary)
+        grab_screen(f, "tooltip-disabled", s)
+    finally:
+        s.close()
+        drop_scratch(client, pk)
+
+
+def state_tooltip_enabled(s: Session) -> None:
+    """The Overwrite button on, on the demo assembly: hover says what it will do."""
+    f = s.open(target=22)
+    assert f.primary.IsEnabled()
+    hover(f, f.primary)
+    grab_screen(f, "tooltip-enabled", s)
+
+
+def _popup_grab(s: Session, f: MainFrame, name: str) -> None:
+    """Open the context menu of the selected row, photograph the screen with it open, close it with Escape."""
+    from PIL import ImageGrab
+
+    def grab() -> None:
+        """Photograph the screen with the menu open, then close the menu."""
+        rect = f.GetScreenRect()
+        img = ImageGrab.grab(bbox=(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height))
+        path = s.out / f"{name}.png"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        img.save(path)
+        print("saved", path)
+        user32 = ctypes.windll.user32
+        user32.keybd_event(0x1B, 0, 0, 0)
+        user32.keybd_event(0x1B, 0, 2, 0)
+
+    wx.CallLater(900, grab)
+    f.list.SetFocus()
+    ev = wx.ContextMenuEvent(wx.wxEVT_CONTEXT_MENU, f.list.GetId(), wx.DefaultPosition)
+    f.list.GetEventHandler().ProcessEvent(ev)
+    pump(0.3)
+
+
+def state_ignore_menu(s: Session) -> None:
+    """The right-click menu on the unmatched jumper row: Ignore JP1 (no part in InvenTree)."""
+    f = s.open(target=22, parts=board_with_jumper())
+    f._set_filter(vm.FilterMode.PROBLEMS)
+    pump(0.4)
+    _select_row(f, lambda r: r.first_ref == "JP1")
+    _popup_grab(s, f, "ignore-menu")
+
+
+def state_ignored(s: Session) -> None:
+    """JP1 ignored: the Skipped view lists it as Ignored, the summary line counts it, it is remembered."""
+    f = s.open(target=22, parts=board_with_jumper())
+    s.shot("before-ignore")
+    f.ignore_parts(["JP1"])
+    f._set_filter(vm.FilterMode.SKIPPED)
+    pump(0.5)
+    _select_row(f, lambda r: r.first_ref == "JP1")
+    s.shot("ignored")
+    saved = json.loads(st.settings_path().read_text(encoding="utf-8"))["ignored_parts"]
+    print("settings.json ignored_parts (temporary folder):", list(saved.values()))
+    _popup_grab(s, f, "ignored-menu")
+
+
 def state_unsaved(s: Session) -> None:
     """Unsaved Settings edits: the hint next to Save settings and the banner on the BOM page."""
     f = s.open(target=22)
@@ -701,6 +820,10 @@ STATES = {
     "removed-explained": state_removed_explained,
     "included": state_included,
     "context-menu": state_context_menu,
+    "ignore-menu": state_ignore_menu,
+    "ignored": state_ignored,
+    "tooltip": state_tooltip,
+    "tooltip-enabled": state_tooltip_enabled,
     "unsaved": state_unsaved,
     "link": state_link,
     "confirm": state_confirm,

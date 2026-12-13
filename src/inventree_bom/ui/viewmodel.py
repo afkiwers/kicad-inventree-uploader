@@ -8,6 +8,7 @@ confirmation.
 from __future__ import annotations
 
 import csv
+import dataclasses
 import enum
 import io
 from collections.abc import Iterable
@@ -32,6 +33,7 @@ class RowKind(enum.Enum):
     SKIPPED = (
         "skipped"  # a board part left out of the BOM (DNP, excluded, board-only): only in the Skipped view
     )
+    IGNORED = "ignored"  # a board part the user ignores (no part in InvenTree): only in the Skipped view
 
 
 class RowStatus(enum.Enum):
@@ -41,6 +43,7 @@ class RowStatus(enum.Enum):
     SAME = "\u2713 Same"
     UNCHECKED = "? Not checked"
     SKIPPED = "○ Skipped"
+    IGNORED = "○ Ignored"
     ADDED = "+ Added"
     CHANGED = "~ Changed"
     REMOVED = f"{MINUS} Removed"
@@ -61,6 +64,7 @@ _STATUS_ORDER = [
     RowStatus.SAME,
     RowStatus.UNCHECKED,
     RowStatus.SKIPPED,
+    RowStatus.IGNORED,
 ]
 
 COLUMNS = ["Status", "IPN", "Name", "Qty", "References", "Value", "Footprint", "Note"]
@@ -97,6 +101,8 @@ class DisplayRow:
     part_pk: int | None = None  # the InvenTree part of a matched line
     include_refs: tuple[str, ...] = ()  # skipped board parts a right-click can put into this upload
     undo_refs: tuple[str, ...] = ()  # parts included by hand that a right-click can take out again
+    ignore_refs: tuple[str, ...] = ()  # board parts without an InvenTree part that a right-click can ignore
+    unignore_refs: tuple[str, ...] = ()  # ignored parts that a right-click can stop ignoring
 
     @property
     def status_text(self) -> str:
@@ -118,7 +124,7 @@ class DisplayRow:
     @property
     def is_skipped(self) -> bool:
         """True for rows the "Skipped" filter keeps: left-out board parts and the unmatched groups."""
-        return self.kind in (RowKind.SKIPPED, RowKind.UNMATCHED)
+        return self.kind in (RowKind.SKIPPED, RowKind.UNMATCHED, RowKind.IGNORED)
 
     @property
     def is_change(self) -> bool:
@@ -141,6 +147,7 @@ def _line_row(
     entry: DiffEntry | None,
     compress: bool,
     forced: dict[str, SkippedPart] | None = None,
+    stale_ignored: frozenset[str] = frozenset(),
 ) -> DisplayRow:
     """Row for a matched board line, coloured by its diff entry (None when no target is chosen yet).
 
@@ -218,6 +225,7 @@ def _line_row(
         qty_sort=float(line.quantity),
         part_pk=part.pk,
         undo_refs=tuple(inc),
+        unignore_refs=tuple(r for r in line.refs if r in stale_ignored),
     )
 
 
@@ -253,6 +261,7 @@ def _unmatched_row(u: UnmatchedLine, compress: bool) -> DisplayRow:
         group_id=u.group_id,
         first_ref=u.refs[0] if u.refs else "",
         qty_sort=float(u.quantity),
+        ignore_refs=tuple(u.refs),
     )
 
 
@@ -391,6 +400,7 @@ def _skipped_row(p: SkippedPart, included: bool = False) -> DisplayRow:
             _CAUSE_FIX[p.cause],
             "Or right-click the row and choose Include in this upload anyway (this upload only; KiCad is "
             "not changed).",
+            "Or choose Ignore if it has no part in InvenTree (a jumper): that is remembered for this board.",
         ]
     details = [
         *head,
@@ -418,6 +428,35 @@ def _skipped_row(p: SkippedPart, included: bool = False) -> DisplayRow:
         part_pk=p.part.pk if p.part is not None else None,
         include_refs=() if included else (p.ref,),
         undo_refs=(p.ref,) if included else (),
+        ignore_refs=() if included else (p.ref,),
+    )
+
+
+def _ignored_row(p: SkippedPart) -> DisplayRow:
+    """Row for a board part the user ignores (shown in the Skipped view only)."""
+    details = [
+        "Ignored by you: this part has no part in InvenTree and is left out of every count and of the "
+        "upload. KiCad is not changed.",
+        "Right-click the row and choose Stop ignoring to take it back.",
+        f"Without the mark it would be: {p.was or 'unmatched'}.",
+        f"Designator: {p.ref}",
+        f"Board value / footprint: {p.value or '-'} / {p.footprint or '-'}",
+        f"InvenTree ID: {p.key}" if p.key else "InvenTree ID: (none)",
+    ]
+    return DisplayRow(
+        kind=RowKind.IGNORED,
+        status=RowStatus.IGNORED,
+        ipn=p.key or "\u2014",
+        name="",
+        qty="1",
+        refs=p.ref,
+        value=p.value,
+        footprint=p.footprint,
+        note=p.reason,
+        details=tuple(details),
+        first_ref=p.ref,
+        qty_sort=1.0,
+        unignore_refs=(p.ref,),
     )
 
 
@@ -426,6 +465,7 @@ def skipped_rows(result: BomResult | None) -> list[DisplayRow]:
     if result is None:
         return []
     rows = [_skipped_row(p) for p in result.skipped] + [_skipped_row(p, True) for p in result.forced]
+    rows += [_ignored_row(p) for p in result.ignored]
     return sorted(rows, key=lambda r: natural_key(r.first_ref))
 
 
@@ -454,7 +494,8 @@ def build_rows(result: BomResult | None, diff: BomDiff | None, compress: bool = 
             if entry.board is not None:
                 by_line[id(entry.board)] = entry
     forced = {p.ref: p for p in result.forced}
-    rows = [_line_row(ln, by_line.get(id(ln)), compress, forced) for ln in result.lines]
+    stale = frozenset(result.stale_ignored)
+    rows = [_line_row(ln, by_line.get(id(ln)), compress, forced, stale) for ln in result.lines]
     rows += [_unmatched_row(u, compress) for u in result.unmatched]
     if diff is not None:
         why = removed_explanations(diff, result.skipped)
@@ -501,15 +542,18 @@ def unchecked_rows(
     return rows
 
 
+_LEFT_OUT = (RowKind.SKIPPED, RowKind.IGNORED)  # rows only the Skipped view lists
+
+
 def filter_rows(rows: list[DisplayRow], mode: FilterMode) -> list[DisplayRow]:
     """Keep what the chosen toggle shows."""
     if mode is FilterMode.PROBLEMS:
-        return [r for r in rows if r.is_problem and r.kind is not RowKind.SKIPPED]
+        return [r for r in rows if r.is_problem and r.kind not in _LEFT_OUT]
     if mode is FilterMode.CHANGES:
         return [r for r in rows if r.is_change]
     if mode is FilterMode.SKIPPED:
         return [r for r in rows if r.is_skipped]
-    return [r for r in rows if r.kind is not RowKind.SKIPPED]
+    return [r for r in rows if r.kind not in _LEFT_OUT]
 
 
 def sort_rows(rows: list[DisplayRow], column: int, descending: bool = False) -> list[DisplayRow]:
@@ -542,10 +586,12 @@ def summary_text(result: BomResult | None, board_part_count: int) -> str:
         pieces.append(f"{dnp} DNP")
     if other:
         pieces.append(f"{other} excluded")
+    if result.ignored:
+        pieces.append(f"{len(result.ignored)} ignored")
     return " · ".join(pieces)
 
 
-def change_summary(diff: BomDiff, unmatched_parts: int) -> str:
+def change_summary(diff: BomDiff, unmatched_parts: int, ignored_parts: int = 0) -> str:
     """Return the counts as worded in the confirmation (``+5 added, ~2 changed, ...``)."""
     pieces = [
         f"+{len(diff.added)} added",
@@ -556,6 +602,8 @@ def change_summary(diff: BomDiff, unmatched_parts: int) -> str:
         pieces.append(f"{len(diff.kept)} existing line{'s' if len(diff.kept) != 1 else ''} kept")
     if unmatched_parts:
         pieces.append(f"{unmatched_parts} unmatched skipped")
+    if ignored_parts:
+        pieces.append(f"{ignored_parts} ignored")
     return ", ".join(pieces) + "."
 
 
@@ -570,7 +618,10 @@ def ref_change_text(server_refs: str, board_refs: Iterable[str]) -> str:
 
 
 def confirm_lines(
-    diff: BomDiff, skipped: Iterable[SkippedPart] = (), forced: Iterable[SkippedPart] = ()
+    diff: BomDiff,
+    skipped: Iterable[SkippedPart] = (),
+    forced: Iterable[SkippedPart] = (),
+    ignored: Iterable[SkippedPart] = (),
 ) -> list[str]:
     """The lines of the confirmation list: what is deleted and changed first, then what is added.
 
@@ -601,6 +652,9 @@ def confirm_lines(
         lines.append(
             f"! included manually, {_CAUSE_KICAD[cause]}: {', '.join(sorted(refs, key=natural_key))}"
         )
+    ignored_refs = sorted((p.ref for p in ignored), key=natural_key)
+    if ignored_refs:
+        lines.append(f"\u25cb ignored by you (no part in InvenTree): {', '.join(ignored_refs)}")
     return lines
 
 
@@ -608,14 +662,24 @@ def confirm_lines(
 class MenuAction:
     """One entry of the table's context menu; ``hint`` is the help line (why it is off, what it does)."""
 
-    action: str  # "include" | "undo" | "link" | "copy"
+    action: str  # "include" | "undo" | "link" | "ignore" | "unignore" | "clear_ignored" | "copy"
     label: str
     enabled: bool = True
     hint: str = ""
 
 
-def context_actions(rows: list[DisplayRow], link_enabled: bool) -> list[MenuAction]:
+def _parts_phrase(refs: list[str]) -> str:
+    """``JP1`` for one designator, ``3 parts`` for several."""
+    return refs[0] if len(refs) == 1 else f"{len(refs)} parts"
+
+
+def context_actions(
+    rows: list[DisplayRow], link_enabled: bool, ignored_total: int = 0, skipped_view: bool = False
+) -> list[MenuAction]:
     """The context menu for the selected ``rows`` (empty for none).
+
+    Parts without an InvenTree part (unmatched or skipped rows) can be ignored, ignored parts taken back, and
+    in the Skipped view (``skipped_view``) all ``ignored_total`` ignored parts of the board cleared at once.
 
     Skipped rows and Removed lines that a skipped part explains can be included in this upload; parts included
     by hand can be taken out again; one unmatched row can be linked (when the link setting is on); any row's
@@ -649,6 +713,31 @@ def context_actions(rows: list[DisplayRow], link_enabled: bool) -> list[MenuActi
                 else "Turn on \u201cLink unmatched parts by search\u201d in Settings first.",
             )
         )
+    ign = sorted({r for row in rows for r in row.ignore_refs}, key=natural_key)
+    unign = sorted({r for row in rows for r in row.unignore_refs}, key=natural_key)
+    if ign:
+        out.append(
+            MenuAction(
+                "ignore",
+                f"Ignore {_parts_phrase(ign)} (no part in InvenTree)",
+                hint="For parts like a jumper that have no part: left out of the counts and warnings, "
+                "remembered for this board. KiCad is not changed.",
+            )
+        )
+    if unign:
+        out.append(
+            MenuAction(
+                "unignore", f"Stop ignoring {_parts_phrase(unign)}", hint="Treat it as a normal part again."
+            )
+        )
+    if ignored_total and skipped_view:
+        out.append(
+            MenuAction(
+                "clear_ignored",
+                f"Clear ignored parts ({ignored_total})",
+                hint="Stop ignoring every part of this board that was ignored.",
+            )
+        )
     out.append(
         MenuAction(
             "copy",
@@ -672,12 +761,17 @@ def confirm_plan(
     unmatched_parts: int,
     skipped: Iterable[SkippedPart] = (),
     forced: Iterable[SkippedPart] = (),
+    ignored: Iterable[SkippedPart] = (),
 ) -> ConfirmPlan:
     """Counts sentence and list lines of the confirmation for ``diff``.
 
-    ``skipped`` explains removed lines, ``forced`` lists the parts included by hand.
+    ``skipped`` explains removed lines, ``forced`` lists the parts included by hand, ``ignored`` the parts the
+    user ignores (listed apart from the unmatched ones).
     """
-    return ConfirmPlan(change_summary(diff, unmatched_parts), confirm_lines(diff, skipped, forced))
+    ignored = list(ignored)
+    return ConfirmPlan(
+        change_summary(diff, unmatched_parts, len(ignored)), confirm_lines(diff, skipped, forced, ignored)
+    )
 
 
 def confirm_warning(result: BomResult | None, diff: BomDiff) -> tuple[str, list[str]]:
@@ -866,18 +960,69 @@ def primary_button(
     diff: BomDiff | None,
     has_error: bool,
     blocked: str = "",
+    configured: bool = True,
+    loading_text: str = "",
+    error_text: str = "",
+    target_label: str = "",
+    unsaved: bool = False,
 ) -> ButtonState:
-    """Label, enabled state and tooltip of the Upload / Overwrite button (``blocked``: why it is off)."""
+    """Label, enabled state and tooltip of the Upload / Overwrite button.
+
+    The tooltip always says why the button is off (one sentence; the banner's own text where there is one:
+    ``blocked``, ``error_text``) or, when it is on, what pressing it does. ``unsaved`` adds that the Settings
+    page has edits this upload does not use.
+    """
+    state = _primary_state(
+        busy, uploading, has_result, has_target, diff, has_error, blocked, configured, loading_text,
+        error_text, target_label,
+    )  # fmt: skip
+    if unsaved:
+        state = dataclasses.replace(
+            state, tooltip=state.tooltip + " (Settings have unsaved changes: they are not used until saved.)"
+        )
+    return state
+
+
+def _primary_state(
+    busy: bool,
+    uploading: bool,
+    has_result: bool,
+    has_target: bool,
+    diff: BomDiff | None,
+    has_error: bool,
+    blocked: str,
+    configured: bool,
+    loading_text: str,
+    error_text: str,
+    target_label: str,
+) -> ButtonState:
+    """The button's state without the unsaved-settings note (see :func:`primary_button`)."""
+    where = f" {target_label}" if target_label else " the assembly"
     if uploading:
-        return ButtonState("Uploading…", False, "An upload is running.")
+        return ButtonState(
+            "Uploading…", False, "An upload is running: wait for it to finish or press Cancel upload."
+        )
     if busy:
-        return ButtonState("Upload BOM", False, "Please wait until the data has been loaded.")
+        wait = loading_text.rstrip(".…")
+        return ButtonState(
+            "Upload BOM",
+            False,
+            f"Please wait: {wait}…" if wait else "Please wait until the data has been loaded.",
+        )
     if has_error:
-        return ButtonState("Upload BOM", False, "Fix the problem shown above first (Retry or Settings).")
+        return ButtonState(
+            "Upload BOM",
+            False,
+            (error_text + " " if error_text else "") + "Use Retry or Settings in the banner.",
+        )
+    if not configured:
+        return ButtonState(
+            "Upload BOM", False, "Enter the InvenTree server address and API token in Settings first."
+        )
     if blocked:
         return ButtonState("Upload BOM", False, blocked)
     if not has_result:
-        return ButtonState("Upload BOM", False, "The board has not been read yet.")
+        return ButtonState("Upload BOM", False, "The board has not been read yet: use Refresh from board.")
     if not has_target:
         return ButtonState("Upload BOM", False, "Choose the InvenTree assembly that gets the BOM first.")
     if diff is None:
@@ -885,13 +1030,19 @@ def primary_button(
     if diff.is_empty_server:
         if not diff.added:
             return ButtonState("Upload BOM", False, "No board part is matched to an InvenTree part.")
-        return ButtonState("Upload BOM", True, f"Create {len(diff.added)} BOM lines on the assembly.")
+        n = len(diff.added)
+        return ButtonState("Upload BOM", True, f"Adds {n} line{'s' if n != 1 else ''} to{where}.")
     if not diff.has_changes:
-        return ButtonState("Overwrite BOM…", False, "The InvenTree BOM already matches the board.", True)
+        return ButtonState(
+            "Overwrite BOM…",
+            False,
+            "Nothing to upload: the InvenTree BOM already matches the board.",
+            True,
+        )
     return ButtonState(
         "Overwrite BOM…",
         True,
-        "Make the InvenTree BOM match the board; you are asked to confirm.",
+        f"Overwrites{where}: {change_summary(diff, 0)[:-1]}. You are asked to confirm first.",
         True,
     )
 

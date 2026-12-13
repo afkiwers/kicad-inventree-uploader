@@ -10,18 +10,14 @@ import wx
 from wx.lib.wordwrap import wordwrap
 
 from ..models import PartInfo
+from . import colours
 from .dpi import px
 from .worker import Runner
 
 log = logging.getLogger("inventree_bom.ui")
 
 # Banner colours: (background, border, text). Light tints with dark text so they read on any system theme.
-BANNER_COLOURS = {
-    "info": ("#E6F0FA", "#9CC3E8", "#14395E"),
-    "warn": ("#FFF4CE", "#E5C25C", "#4D3B00"),
-    "error": ("#FDE7E9", "#E8909A", "#6B0F1A"),
-    "ok": ("#E3F5E1", "#8CCB88", "#14471A"),
-}
+BANNER_COLOURS = colours.LIGHT.banners  # the light variant; the banner picks the current one (colours.py)
 SEARCH_DEBOUNCE_MS = 250
 
 
@@ -129,7 +125,7 @@ class BannerPanel(wx.Panel):
 
     def show_banner(self, kind: str, text: str, actions: tuple[str, ...] = ()) -> None:
         """Show ``text`` in the colours of ``kind`` with one button per action id."""
-        bg, _border, fg = BANNER_COLOURS[kind]
+        bg, _border, fg = colours.palette().banners[kind]
         self._kind = kind
         self.SetBackgroundColour(bg)
         self._text.SetBackgroundColour(bg)
@@ -160,7 +156,7 @@ class BannerPanel(wx.Panel):
     def _on_paint(self, _event: wx.PaintEvent) -> None:
         """Draw the background and a 1 px border in the kind's colour."""
         dc = wx.AutoBufferedPaintDC(self)
-        bg, border, _fg = BANNER_COLOURS[self._kind]
+        bg, border, _fg = colours.palette().banners[self._kind]
         w, h = self.GetClientSize()
         dc.SetBackground(wx.Brush(bg))
         dc.Clear()
@@ -212,7 +208,7 @@ class PartSearchBox(wx.Panel):
         self.search.SetDescriptiveText(placeholder)
         self.search.ShowCancelButton(True)
         self.status = wx.StaticText(self, label="")
-        self.status.SetForegroundColour(wx.Colour(96, 96, 96))
+        self.status.SetForegroundColour(wx.Colour(colours.palette().grey_soft))
         self.list = wx.ListCtrl(self, style=wx.LC_REPORT | wx.LC_SINGLE_SEL | wx.BORDER_SIMPLE)
         for i, (title, w) in enumerate(
             (("IPN", px(150)), ("Name", px(230)), ("Rev", px(50)), ("Description", px(380)))
@@ -382,7 +378,8 @@ class PartSearchBox(wx.Panel):
 
     def _show_status(self, text: str, error: bool = False) -> None:
         """Set the small line under the field."""
-        self.status.SetForegroundColour(wx.Colour(160, 32, 48) if error else wx.Colour(96, 96, 96))
+        pal = colours.palette()
+        self.status.SetForegroundColour(wx.Colour(pal.error_text if error else pal.grey_soft))
         self.status.SetLabel(text)
         self.status.Show()
         self._relayout()

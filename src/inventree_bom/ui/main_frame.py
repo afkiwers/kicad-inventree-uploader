@@ -20,6 +20,7 @@ from ..diff import BomDiff, diff_bom
 from ..inventree_api import InvenTreeClient, NotFoundError
 from ..models import BoardPart, BomResult, PartInfo, ServerBomItem
 from ..sync import StaleBomError, TargetBlockedError, UploadReport, apply, recheck
+from . import colours
 from . import viewmodel as vm
 from .dialogs import ConfirmOverwriteDialog, LinkDialog, ReportDialog
 from .dpi import clamp_to_display, px
@@ -31,17 +32,8 @@ from .worker import Runner
 
 log = logging.getLogger("inventree_bom.ui")
 
-GREY = wx.Colour(100, 100, 100)
-# Row tints per status: (background, text).
-ROW_COLOURS = {
-    vm.RowStatus.ADDED: ("#DDF2DE", "#1B1B1B"),
-    vm.RowStatus.CHANGED: ("#FFF1BD", "#1B1B1B"),
-    vm.RowStatus.REMOVED: ("#F9D6DA", "#1B1B1B"),
-    vm.RowStatus.UNMATCHED: ("#ECECEC", "#A8202F"),
-    vm.RowStatus.ERROR: ("#F9D6DA", "#A8202F"),
-    vm.RowStatus.WARNING: ("#FFF8E1", "#1B1B1B"),
-    vm.RowStatus.UNCHECKED: ("#F2F2F2", "#707070"),
-}
+# Row tints per status: (background, text) of the light variant; the list uses the current one (colours.py).
+ROW_COLOURS = {vm.RowStatus[name]: pair for name, pair in colours.LIGHT.rows.items()}
 
 
 @dataclass
@@ -76,7 +68,8 @@ class BomListCtrl(wx.ListCtrl):
             self.InsertColumn(i, title, format=fmt, width=w)
         # The attributes must stay referenced: the list control only keeps raw pointers to them.
         self._attrs: dict[vm.RowStatus, wx.ItemAttr] = {}
-        for status, (bg, fg) in ROW_COLOURS.items():
+        for name, (bg, fg) in colours.palette().rows.items():
+            status = vm.RowStatus[name]
             attr = wx.ItemAttr()
             attr.SetBackgroundColour(wx.Colour(bg))
             attr.SetTextColour(wx.Colour(fg))
@@ -251,10 +244,10 @@ class MainFrame(wx.Frame):
 
         # 1. Target assembly card
         self.card = wx.Panel(page)
-        self.card.SetBackgroundColour(wx.Colour("#F3F5F8"))
+        self.card.SetBackgroundColour(wx.Colour(colours.palette().card))
         card_sizer = wx.BoxSizer(wx.VERTICAL)
         cap = wx.StaticText(self.card, label="TARGET ASSEMBLY IN INVENTREE")
-        cap.SetForegroundColour(GREY)
+        cap.SetForegroundColour(wx.Colour(colours.palette().grey))
         cap.SetFont(cap.GetFont().Smaller().Bold())
         # The caption row: the caption and, left-aligned next to it, the badges of the chosen assembly.
         top = wx.BoxSizer(wx.HORIZONTAL)
@@ -290,7 +283,7 @@ class MainFrame(wx.Frame):
         f.SetPointSize(f.GetPointSize() + 2)
         self.chosen_title.SetFont(f)
         self.chosen_desc = wx.StaticText(self.chosen, label="", style=wx.ST_ELLIPSIZE_END)
-        self.chosen_desc.SetForegroundColour(GREY)
+        self.chosen_desc.SetForegroundColour(wx.Colour(colours.palette().grey))
         ch.Add(self.chosen_title, 0, wx.ALIGN_CENTER_VERTICAL)
         ch.Add(self.chosen_desc, 1, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, px(14))
         self.chosen.SetSizer(ch)
@@ -319,7 +312,7 @@ class MainFrame(wx.Frame):
         self.empty = wx.Panel(page, style=wx.BORDER_SIMPLE)
         es = wx.BoxSizer(wx.VERTICAL)
         self.empty_text = wx.StaticText(self.empty, label="", style=wx.ALIGN_CENTRE_HORIZONTAL)
-        self.empty_text.SetForegroundColour(GREY)
+        self.empty_text.SetForegroundColour(wx.Colour(colours.palette().grey))
         es.AddStretchSpacer(1)
         es.Add(self.empty_text, 0, wx.ALIGN_CENTER)
         es.AddStretchSpacer(1)
@@ -337,7 +330,7 @@ class MainFrame(wx.Frame):
         self.details = wx.TextCtrl(
             page, style=wx.TE_MULTILINE | wx.TE_READONLY | wx.BORDER_SIMPLE, size=(-1, px(100))
         )
-        self.details.SetBackgroundColour(wx.Colour("#FAFAFA"))
+        self.details.SetBackgroundColour(wx.Colour(colours.palette().details_bg))
         det.Add(self.details, 1, wx.EXPAND)
         side = wx.BoxSizer(wx.VERTICAL)
         self.link_btn = wx.Button(page, label="Link part…")
@@ -358,7 +351,7 @@ class MainFrame(wx.Frame):
         bar.Add(self.refresh_btn, 0, wx.RIGHT, px(8))
         bar.Add(self.csv_btn, 0, wx.RIGHT, px(16))
         self.status_text = wx.StaticText(page, label="")
-        self.status_text.SetForegroundColour(GREY)
+        self.status_text.SetForegroundColour(wx.Colour(colours.palette().grey))
         bar.Add(self.status_text, 1, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, px(10))
         self.gauge = wx.Gauge(page, range=100, size=(px(180), px(16)))
         bar.Add(self.gauge, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, px(10))
@@ -916,7 +909,9 @@ class MainFrame(wx.Frame):
         self.primary.SetLabel(state.label)
         self.primary.Enable(state.enabled)
         self.primary.SetToolTip(state.tooltip)
-        self.primary.SetForegroundColour(wx.Colour(150, 50, 0) if state.warning else wx.NullColour)
+        self.primary.SetForegroundColour(
+            wx.Colour(colours.palette().warn_button) if state.warning else wx.NullColour
+        )
         self.gauge.Show(self.uploading)
         self.cancel_btn.Show(self.uploading)
         self.refresh_btn.Enable(not self.uploading)

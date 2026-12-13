@@ -12,16 +12,18 @@ import wx
 from .. import settings as st
 from ..inventree_api import InvenTreeClient
 from ..settings import Settings
+from . import colours
 from .dpi import px
 from .widgets import BannerPanel, WrappedText, info_button
 from .worker import Runner
 
 log = logging.getLogger("inventree_bom.ui")
 
-GREEN = wx.Colour(20, 120, 40)
-RED = wx.Colour(176, 32, 48)
-ORANGE = wx.Colour(168, 96, 0)
-GREY = wx.Colour(100, 100, 100)
+
+def _c(name: str) -> wx.Colour:
+    """The palette colour ``name`` (green, red, orange, grey) of the current appearance (ui/colours.py)."""
+    return wx.Colour(getattr(colours.palette(), name))
+
 
 _STORE_NAMES = {
     "keyring": "the system credential store",
@@ -81,7 +83,7 @@ class SettingsPanel(wx.Panel):
         self.url = wx.TextCtrl(self._sc, value=s.server_url)
         self.url.SetHint("https://inventree.example.com")
         self.url_warn = wx.StaticText(self._sc, label="")
-        self.url_warn.SetForegroundColour(ORANGE)
+        self.url_warn.SetForegroundColour(_c("orange"))
         grid.Add(self._label("Server URL"), 0, wx.ALIGN_CENTER_VERTICAL)
         col = wx.BoxSizer(wx.VERTICAL)
         col.Add(
@@ -99,7 +101,7 @@ class SettingsPanel(wx.Panel):
 
         self.token = wx.TextCtrl(self._sc, style=wx.TE_PASSWORD)
         self.token_status = wx.StaticText(self._sc, label="")
-        self.token_status.SetForegroundColour(GREY)
+        self.token_status.SetForegroundColour(_c("grey"))
         grid.Add(self._label("API token"), 0, wx.ALIGN_CENTER_VERTICAL)
         col = wx.BoxSizer(wx.VERTICAL)
         col.Add(
@@ -146,7 +148,7 @@ class SettingsPanel(wx.Panel):
             label="The footprint field that holds the InvenTree part. A plain number without leading zeros "
             "(42) is taken as the InvenTree part ID (pk); anything else (RES-10K, 0603) as the IPN.",
         )
-        hint.SetForegroundColour(GREY)
+        hint.SetForegroundColour(_c("grey"))
         col.Add(hint, 0, wx.TOP, px(3))
         grid2.Add(col, 1, wx.EXPAND)
         body.Add(grid2, 0, wx.EXPAND)
@@ -268,7 +270,7 @@ class SettingsPanel(wx.Panel):
             row.Add(info_button(self._sc, hint, *help_at), 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, px(6))
         sizer.Add(row, 0, wx.TOP, px(6))
         h = wx.StaticText(self._sc, label=hint)
-        h.SetForegroundColour(GREY)
+        h.SetForegroundColour(_c("grey"))
         sizer.Add(h, 0, wx.LEFT, px(22))
         return box
 
@@ -324,11 +326,11 @@ class SettingsPanel(wx.Panel):
         kind = self._token_kind
         if self.token.GetValue().strip():
             self.token_status.SetLabel("Token: not saved yet \u2014 press Save settings")
-            self.token_status.SetForegroundColour(ORANGE)
+            self.token_status.SetForegroundColour(_c("orange"))
         else:
             self.token_status.SetLabel(f"Token: {storage_text(kind)}")
             self.token_status.SetForegroundColour(
-                GREEN if kind == "keyring" else (ORANGE if kind == "file" else GREY)
+                _c("green") if kind == "keyring" else (_c("orange") if kind == "file" else _c("grey"))
             )
         self._relayout()
 
@@ -420,13 +422,13 @@ class SettingsPanel(wx.Panel):
         try:
             url = st.normalise_server_url(url)
         except ValueError as exc:
-            self._test_message(str(exc), RED)
+            self._test_message(str(exc), _c("red"))
             return
         if not self.confirm_insecure(url):
-            self._test_message("Not tested: the token would be sent unencrypted.", ORANGE)
+            self._test_message("Not tested: the token would be sent unencrypted.", _c("orange"))
             return
         self.test_btn.Disable()
-        self._test_message("Connecting…", GREY)
+        self._test_message("Connecting…", _c("grey"))
 
         def probe() -> str:
             """Worker: ask the server who we are."""
@@ -445,13 +447,13 @@ class SettingsPanel(wx.Panel):
         """Show the success line in green."""
         if self:
             self.test_btn.Enable()
-            self._test_message("✓ " + text, GREEN)
+            self._test_message("✓ " + text, _c("green"))
 
     def _test_failed(self, exc: BaseException) -> None:
         """Show the error in red."""
         if self:
             self.test_btn.Enable()
-            self._test_message("✗ " + str(exc), RED)
+            self._test_message("✗ " + str(exc), _c("red"))
 
     def _test_message(self, text: str, colour: wx.Colour) -> None:
         """Set the result line next to the Test button."""
@@ -492,16 +494,16 @@ class SettingsPanel(wx.Panel):
             try:
                 st.normalise_server_url(new.server_url)
             except ValueError as exc:
-                self._save_message(str(exc), RED)
+                self._save_message(str(exc), _c("red"))
                 return
             if not self.confirm_insecure(new.server_url):
-                self._save_message("Not saved: the address uses plain http and you declined.", ORANGE)
+                self._save_message("Not saved: the address uses plain http and you declined.", _c("orange"))
                 return
             new = self.current_values()  # now includes the confirmation just given
         typed = self.token.GetValue().strip()
         self._busy = True
         self.save_btn.Disable()
-        self._save_message("Saving…", GREY)
+        self._save_message("Saving…", _c("grey"))
 
         def work() -> str:
             """Worker: token to the credential store, settings to disk."""
@@ -524,7 +526,7 @@ class SettingsPanel(wx.Panel):
         self.save_btn.Enable()
         self.token.ChangeValue("")
         self.url.ChangeValue(new.server_url)
-        self._save_message("✓ Saved", GREEN)
+        self._save_message("✓ Saved", _c("green"))
         self.refresh_token_status()
         self._on_saved(old, new, typed)
 
@@ -546,9 +548,9 @@ class SettingsPanel(wx.Panel):
             if answer == wx.YES:
                 self._save(True)
                 return
-            self._save_message("Not saved: the token needs a place to be stored.", RED)
+            self._save_message("Not saved: the token needs a place to be stored.", _c("red"))
             return
-        self._save_message(f"Could not save: {exc}", RED)
+        self._save_message(f"Could not save: {exc}", _c("red"))
 
     def _save_message(self, text: str, colour: wx.Colour) -> None:
         """Set the line next to the Save button."""
@@ -577,7 +579,7 @@ class SettingsPanel(wx.Panel):
         def done(_r: object) -> None:
             """Refresh the status and tell the frame the token is gone."""
             if self:
-                self._save_message("Token removed.", GREY)
+                self._save_message("Token removed.", _c("grey"))
                 self.refresh_token_status()
                 self._on_saved(self._get_settings(), self._get_settings(), "")
 

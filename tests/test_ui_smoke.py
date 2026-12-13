@@ -297,7 +297,7 @@ def test_upload_disables_everything_that_could_change_the_target(app, monkeypatc
     frame = loaded_frame(monkeypatch, GatedClient)
     frame.on_primary()
     assert pump(lambda: frame._runner.critical_running == 1, timeout=5)
-    assert not frame.refresh_btn.IsEnabled() and not frame.change_link.IsEnabled()
+    assert not frame.refresh_btn.IsEnabled() and not frame.change_badge.IsEnabled()
     assert not frame.search_box.IsEnabled() and not frame.settings_page.IsEnabled()
     target = frame.target
     frame.begin_change_target()

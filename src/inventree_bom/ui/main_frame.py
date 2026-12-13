@@ -25,7 +25,8 @@ from .dialogs import ConfirmOverwriteDialog, LinkDialog, ReportDialog
 from .dpi import clamp_to_display, px
 from .icons import set_window_icon
 from .settings_panel import SettingsPanel
-from .widgets import BannerPanel, PartSearchBox
+from .tabbook import HUE_BOM, HUE_CHANGE, HUE_OPEN, HUE_SETTINGS, TabBook
+from .widgets import Badge, BannerPanel, PartSearchBox
 from .worker import Runner
 
 log = logging.getLogger("inventree_bom.ui")
@@ -202,13 +203,13 @@ class MainFrame(wx.Frame):
 
     def _build(self) -> None:
         """Create the top bar (Help), the notebook with the BOM and Settings pages and the F1 shortcut."""
-        self.notebook = wx.Notebook(self)
+        self.notebook = TabBook(self)
         self.bom_page = wx.Panel(self.notebook)
         self.settings_page = SettingsPanel(
             self.notebook, self._runner, lambda: self.settings, self._settings_saved
         )
-        self.notebook.AddPage(self.bom_page, "BOM")
-        self.notebook.AddPage(self.settings_page, "Settings")
+        self.notebook.AddPage(self.bom_page, "BOM", hue=HUE_BOM)
+        self.notebook.AddPage(self.settings_page, "Settings", hue=HUE_SETTINGS)
         self._build_bom_page()
         # The top bar: the Help button on the right (F1 does the same).
         bar = wx.Panel(self)
@@ -222,9 +223,24 @@ class MainFrame(wx.Frame):
         self.top_bar = bar
         self._help_id = wx.NewIdRef()
         self.Bind(wx.EVT_MENU, lambda _e: self.on_help(), id=self._help_id)
-        self.SetAcceleratorTable(wx.AcceleratorTable([(wx.ACCEL_NORMAL, wx.WXK_F1, self._help_id)]))
+        # Ctrl+PgUp / Ctrl+PgDn and Ctrl+Tab / Ctrl+Shift+Tab: the tab before / after, as with native tabs.
+        prev_id, next_id = wx.NewIdRef(), wx.NewIdRef()
+        self.Bind(wx.EVT_MENU, lambda _e: self.notebook.step(-1), id=prev_id)
+        self.Bind(wx.EVT_MENU, lambda _e: self.notebook.step(1), id=next_id)
+        self.SetAcceleratorTable(
+            wx.AcceleratorTable(
+                [
+                    (wx.ACCEL_NORMAL, wx.WXK_F1, self._help_id),
+                    (wx.ACCEL_CTRL, wx.WXK_PAGEUP, prev_id),
+                    (wx.ACCEL_CTRL, wx.WXK_PAGEDOWN, next_id),
+                    (wx.ACCEL_CTRL | wx.ACCEL_SHIFT, wx.WXK_TAB, prev_id),
+                    (wx.ACCEL_CTRL, wx.WXK_TAB, next_id),
+                ]
+            )
+        )
         sizer = wx.BoxSizer(wx.VERTICAL)
         sizer.Add(bar, 0, wx.EXPAND)
+        sizer.Add(self.notebook.strip, 0, wx.EXPAND)
         sizer.Add(self.notebook, 1, wx.EXPAND)
         self.SetSizer(sizer)
 
@@ -240,7 +256,21 @@ class MainFrame(wx.Frame):
         cap = wx.StaticText(self.card, label="TARGET ASSEMBLY IN INVENTREE")
         cap.SetForegroundColour(GREY)
         cap.SetFont(cap.GetFont().Smaller().Bold())
-        card_sizer.Add(cap, 0, wx.LEFT | wx.TOP | wx.RIGHT, px(12))
+        # The caption row: the caption and, left-aligned next to it, the badges of the chosen assembly.
+        top = wx.BoxSizer(wx.HORIZONTAL)
+        top.Add(cap, 0, wx.ALIGN_CENTER_VERTICAL)
+        self.change_badge = Badge(
+            self.card,
+            "Change…",
+            HUE_CHANGE,
+            "Search for another assembly (the current one stays until you pick).",
+        )
+        self.open_badge = Badge(
+            self.card, "Open in InvenTree", HUE_OPEN, "Open this assembly's page in the web browser."
+        )
+        top.Add(self.change_badge, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, px(14))
+        top.Add(self.open_badge, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, px(6))
+        card_sizer.Add(top, 0, wx.LEFT | wx.TOP | wx.RIGHT, px(12))
         self.search_box = PartSearchBox(
             self.card,
             self._runner,
@@ -261,12 +291,8 @@ class MainFrame(wx.Frame):
         self.chosen_title.SetFont(f)
         self.chosen_desc = wx.StaticText(self.chosen, label="", style=wx.ST_ELLIPSIZE_END)
         self.chosen_desc.SetForegroundColour(GREY)
-        self.change_link = wx.adv.HyperlinkCtrl(self.chosen, label="Change…", url="")
-        self.open_link = wx.adv.HyperlinkCtrl(self.chosen, label="Open in InvenTree", url="")
         ch.Add(self.chosen_title, 0, wx.ALIGN_CENTER_VERTICAL)
         ch.Add(self.chosen_desc, 1, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, px(14))
-        ch.Add(self.change_link, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, px(14))
-        ch.Add(self.open_link, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, px(18))
         self.chosen.SetSizer(ch)
         card_sizer.Add(self.chosen, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM | wx.TOP, px(12))
         self.card.SetSizer(card_sizer)
@@ -346,9 +372,9 @@ class MainFrame(wx.Frame):
         root.Add(bar, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, px(12))
         page.SetSizer(root)
 
-        self.change_link.Bind(wx.adv.EVT_HYPERLINK, lambda _e: self.begin_change_target())
+        self.change_badge.Bind(wx.EVT_BUTTON, lambda _e: self.begin_change_target())
         self.keep_link.Bind(wx.adv.EVT_HYPERLINK, lambda _e: self.end_change_target())
-        self.open_link.Bind(wx.adv.EVT_HYPERLINK, lambda _e: self.open_in_inventree())
+        self.open_badge.Bind(wx.EVT_BUTTON, lambda _e: self.open_in_inventree())
 
     # -- plumbing ---------------------------------------------------------------------------------------
 
@@ -770,6 +796,8 @@ class MainFrame(wx.Frame):
         self.search_box.Show(show_search)
         self.keep_link.Show(show_search and t is not None)
         self.chosen.Show(not show_search)
+        self.change_badge.Show(not show_search)
+        self.open_badge.Show(not show_search)
         if t is not None:
             rev = f" · Rev {t.revision}" if t.revision else ""
             self.chosen_title.SetLabel(f"▶ {t.ipn or '(no IPN)'} · {t.name}{rev} (pk {t.pk})")
@@ -894,7 +922,7 @@ class MainFrame(wx.Frame):
         self.refresh_btn.Enable(not self.uploading)
         # While an upload runs nothing may change the target, the board data or the client under it.
         self.search_box.Enable(not self.uploading)
-        self.change_link.Enable(not self.uploading)
+        self.change_badge.Enable(not self.uploading)
         self.keep_link.Enable(not self.uploading)
         self.settings_page.set_locked(self.uploading)
         self.csv_btn.Enable(bool(self.all_rows))

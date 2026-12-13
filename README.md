@@ -133,8 +133,8 @@ click, close with Esc.
 
 ![The live assembly search](docs/img/search.png)
 
-The chosen assembly is remembered per board file and loaded again next time. **Change...** picks another one,
-**Open in InvenTree** opens it in your browser.
+The chosen assembly is remembered per board file and loaded again next time. The two badges next to the caption at the top left of the header do the rest:
+**Change...** picks another assembly, **Open in InvenTree** opens it in your browser.
 
 ### 4. A new, empty assembly: Upload
 

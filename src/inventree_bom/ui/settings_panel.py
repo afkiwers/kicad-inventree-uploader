@@ -13,7 +13,7 @@ from .. import settings as st
 from ..inventree_api import InvenTreeClient
 from ..settings import Settings
 from .dpi import px
-from .widgets import BannerPanel, WrappedText
+from .widgets import BannerPanel, WrappedText, info_button
 from .worker import Runner
 
 log = logging.getLogger("inventree_bom.ui")
@@ -78,7 +78,16 @@ class SettingsPanel(wx.Panel):
         self.url_warn.SetForegroundColour(ORANGE)
         grid.Add(self._label("Server URL"), 0, wx.ALIGN_CENTER_VERTICAL)
         col = wx.BoxSizer(wx.VERTICAL)
-        col.Add(self.url, 0, wx.EXPAND)
+        col.Add(
+            self._with_info(
+                self.url,
+                "Server address. A plain http:// address to another computer sends the token unencrypted.",
+                "security",
+                "security-http",
+            ),
+            0,
+            wx.EXPAND,
+        )
         col.Add(self.url_warn, 0, wx.TOP, px(3))
         grid.Add(col, 1, wx.EXPAND)
 
@@ -87,7 +96,16 @@ class SettingsPanel(wx.Panel):
         self.token_status.SetForegroundColour(GREY)
         grid.Add(self._label("API token"), 0, wx.ALIGN_CENTER_VERTICAL)
         col = wx.BoxSizer(wx.VERTICAL)
-        col.Add(self.token, 0, wx.EXPAND)
+        col.Add(
+            self._with_info(
+                self.token,
+                "Where the API token is kept: the system credential store, or an unencrypted file.",
+                "security",
+                "security-token",
+            ),
+            0,
+            wx.EXPAND,
+        )
         col.Add(self.token_status, 0, wx.TOP, px(3))
         grid.Add(col, 1, wx.EXPAND)
 
@@ -107,7 +125,16 @@ class SettingsPanel(wx.Panel):
         self.id_field = wx.ComboBox(self, value=s.id_field, choices=[s.id_field] if s.id_field else [])
         grid2.Add(self._label("InvenTree ID field"), 0, wx.ALIGN_CENTER_VERTICAL)
         col = wx.BoxSizer(wx.VERTICAL)
-        col.Add(self.id_field, 0, wx.EXPAND)
+        col.Add(
+            self._with_info(
+                self.id_field,
+                "How the field's text is read: a plain number is the part ID (pk), anything else an IPN.",
+                "ids",
+                "ids-autodetect",
+            ),
+            0,
+            wx.EXPAND,
+        )
         hint = wx.StaticText(
             self,
             label="The footprint field that holds the InvenTree part. A plain number without leading zeros "
@@ -126,24 +153,28 @@ class SettingsPanel(wx.Panel):
             s.link_unmatched_by_search,
             "Lets you pick the InvenTree part for a board part that has no or an unknown ID "
             "(for that upload only; KiCad is not changed). Off: such parts are skipped.",
+            ("unmatched", "unmatched-link"),
         )
         self.dnp = self._check(
             body,
             "Include DNP parts",
             s.include_dnp,
             "Parts marked Do Not Populate are part of the BOM when this is on.",
+            ("skipped", "skipped-dnp"),
         )
         self.compress = self._check(
             body,
             "Compress references (R1-R4)",
             s.compress_references,
             "Writes runs of three or more designators as a range.",
+            ("grouping", "grouping-compress"),
         )
         self.validate = self._check(
             body,
             "Validate BOM after upload",
             s.validate_after_upload,
             "Marks the BOM as validated in InvenTree once everything went through.",
+            ("report", "report-validate"),
         )
 
         body.AddSpacer(px(14))
@@ -153,6 +184,7 @@ class SettingsPanel(wx.Panel):
             "Verify TLS certificate",
             s.verify_tls,
             "Turn off only for a server with a self-signed certificate that you trust.",
+            ("security", "security-tls"),
         )
         trow = wx.BoxSizer(wx.HORIZONTAL)
         trow.Add(wx.StaticText(self, label="Timeout (seconds)"), 0, wx.ALIGN_CENTER_VERTICAL)
@@ -198,11 +230,24 @@ class SettingsPanel(wx.Panel):
         label = wx.StaticText(self, label=text, size=(px(130), -1))
         return label
 
-    def _check(self, sizer: wx.BoxSizer, text: str, value: bool, hint: str) -> wx.CheckBox:
-        """A checkbox with a grey explanation line under it."""
+    def _with_info(self, control: wx.Window, tip: str, topic: str, anchor: str) -> wx.BoxSizer:
+        """``control`` across a row with an (i) button at its right that opens the help at ``anchor``."""
+        row = wx.BoxSizer(wx.HORIZONTAL)
+        row.Add(control, 1, wx.ALIGN_CENTER_VERTICAL)
+        row.Add(info_button(self, tip, topic, anchor), 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, px(6))
+        return row
+
+    def _check(
+        self, sizer: wx.BoxSizer, text: str, value: bool, hint: str, help_at: tuple[str, str] | None = None
+    ) -> wx.CheckBox:
+        """A checkbox (with an (i) button to the help at ``help_at``) and a grey explanation line under it."""
         box = wx.CheckBox(self, label=text)
         box.SetValue(value)
-        sizer.Add(box, 0, wx.TOP, px(6))
+        row = wx.BoxSizer(wx.HORIZONTAL)
+        row.Add(box, 0, wx.ALIGN_CENTER_VERTICAL)
+        if help_at is not None:
+            row.Add(info_button(self, hint, *help_at), 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, px(6))
+        sizer.Add(row, 0, wx.TOP, px(6))
         h = wx.StaticText(self, label=hint)
         h.SetForegroundColour(GREY)
         sizer.Add(h, 0, wx.LEFT, px(22))

@@ -10,7 +10,7 @@ from ..models import PartInfo
 from ..sync import StepStatus, UploadReport
 from . import viewmodel as vm
 from .dpi import px
-from .widgets import PartSearchBox, WrappedText, stretch_last_column
+from .widgets import PartSearchBox, WrappedText, info_button, stretch_last_column
 from .worker import Runner
 
 
@@ -151,7 +151,20 @@ class ConfirmOverwriteDialog(wx.Dialog):
             self.keep = wx.CheckBox(self, label="Don't remove or reduce existing lines (add and update only)")
             self.keep.SetValue(keep_default)
             self.keep.Bind(wx.EVT_CHECKBOX, lambda _e: self._show_plan())
-            sizer.Add(self.keep, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, px(14))
+            keep_row = wx.BoxSizer(wx.HORIZONTAL)
+            keep_row.Add(self.keep, 0, wx.ALIGN_CENTER_VERTICAL)
+            keep_row.Add(
+                info_button(
+                    self,
+                    "What this option does and why it is ticked when board parts are unmatched.",
+                    "existing",
+                    "existing-keep",
+                ),
+                0,
+                wx.ALIGN_CENTER_VERTICAL | wx.LEFT,
+                px(6),
+            )
+            sizer.Add(keep_row, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, px(14))
         btns = wx.BoxSizer(wx.HORIZONTAL)
         btns.AddStretchSpacer()
         cancel = wx.Button(self, wx.ID_CANCEL, "Cancel")

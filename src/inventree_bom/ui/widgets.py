@@ -474,3 +474,33 @@ class PartSearchBox(wx.Panel):
             self._enter()
             return True
         return False
+
+
+INFO_NAME = "help-info-button"  # the window name of every (i) button (tests find them by it)
+
+
+def info_button(parent: wx.Window, tip: str, topic: str, anchor: str = "") -> wx.BitmapButton:
+    """An (i) button that opens the help at ``topic`` (and ``anchor`` within it).
+
+    The help is shown by the ``show_help`` method of the top-level window, or, in a dialog, of the window that
+    opened the dialog. The button never explains anything itself: the text lives in the help.
+    """
+    info = wx.BitmapButton(
+        parent,
+        bitmap=wx.ArtProvider.GetBitmap(wx.ART_INFORMATION, wx.ART_BUTTON, parent.FromDIP(wx.Size(16, 16))),
+        style=wx.BORDER_NONE,
+        name=INFO_NAME,
+    )
+    info.SetToolTip(tip + "\n(click: opens the help)")
+    info.help_target = (topic, anchor)  # type: ignore[attr-defined]  # for tests and tools
+
+    def show(_evt: wx.CommandEvent) -> None:
+        """Ask the window that can show the help: the top-level one, else (a dialog) its opener."""
+        top = info.GetTopLevelParent()
+        for win in (top, top.GetParent()):
+            if win is not None and hasattr(win, "show_help"):
+                win.show_help(topic, anchor)
+                return
+
+    info.Bind(wx.EVT_BUTTON, show)
+    return info

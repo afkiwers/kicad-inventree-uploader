@@ -2,8 +2,10 @@
 
     .venv/Scripts/python tools/dev/window_shot.py --states diff,report --out out/shots
 
-States: settings, first-run, search, empty-target, diff, link, confirm, report, error (``--states all`` runs
-them all). Safety: the settings live in a TEMPORARY folder (INVENTREE_BOM_CONFIG_DIR), the token of
+States: settings, first-run, search, empty-target, diff, link, confirm, report, error, help (``--states all``
+runs them all). ``help`` needs no server: it saves the help window in both modes (modern browser view and the
+classic wx.html fallback) and both themes as help-<mode>-<theme>.png.
+Safety: the settings live in a TEMPORARY folder (INVENTREE_BOM_CONFIG_DIR), the token of
 dev/.env.test reaches the window only through an in-memory keyring backend, nothing is written next to the
 user's real settings, and the ``report`` state uploads to a scratch assembly it creates and deletes again (the
 seeded assemblies are never written).
@@ -59,7 +61,9 @@ ALL_STATES = [
     "blocked",
     "locked",
     "stale",
+    "help",
 ]
+OFFLINE_STATES = {"help"}  # states that never talk to the dev server
 
 
 class MemoryKeyring(keyring.backend.KeyringBackend):
@@ -524,6 +528,42 @@ def state_error(s: Session) -> None:
     s.shot("error")
 
 
+def state_help(s: Session) -> None:
+    """The help window: modern and classic view, light and dark, opened at the keep-existing paragraph."""
+    from inventree_bom.ui import help as help_mod
+
+    f = s.open(configured=False)  # the Settings page with its (i) buttons is the parent window
+    s.shot("help-parent")
+    try:
+        for mode in ("modern", "classic"):
+            if mode == "classic":
+                os.environ[help_mod.CLASSIC_ENV] = "1"
+            else:
+                os.environ.pop(help_mod.CLASSIC_ENV, None)
+            for theme in ("light", "dark"):
+                win = help_mod.HelpWindow(f, "existing", "existing-keep", dark=(theme == "dark"))
+                win.SetPosition((px(60), px(30)))
+                if mode == "modern":
+                    pump(until=lambda: win._loaded or win.view is None, timeout=30)
+                    if win.view is None:
+                        raise RuntimeError("the browser engine did not show the page (it fell back)")
+                    pump(1.2)  # the jump to the paragraph and its flash
+                pump(0.6)
+                capture(win, s.out / f"help-{mode}-{theme}.png")
+                if mode == "modern" and theme == "light":
+                    win.show("start")  # the top of the page, with the sidebar's first group
+                    pump(1.0)
+                    capture(win, s.out / "help-modern-top.png")
+                if mode == "modern" and theme == "dark":
+                    win.show("table")  # the status colours on the dark card
+                    pump(1.0)
+                    capture(win, s.out / "help-modern-dark-table.png")
+                win.Destroy()
+                pump(0.3)
+    finally:
+        os.environ.pop(help_mod.CLASSIC_ENV, None)
+
+
 STATES = {
     "settings": state_settings,
     "first-run": state_first_run,
@@ -538,6 +578,7 @@ STATES = {
     "blocked": state_blocked,
     "locked": state_locked,
     "stale": state_stale,
+    "help": state_help,
 }
 
 
@@ -551,7 +592,8 @@ def main() -> int:
     unknown = [n for n in names if n not in STATES]
     if unknown:
         ap.error(f"unknown state(s): {', '.join(unknown)}")
-    url, token = load_env()
+    # The dev server's address and token are read only when a state needs the server.
+    url, token = ("http://127.0.0.1:1", "") if set(names) <= OFFLINE_STATES else load_env()
     out = Path(args.out).resolve()
     app = wx.App()
     rc = 0

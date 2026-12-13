@@ -168,6 +168,7 @@ class MainFrame(wx.Frame):
         self._close_when_done = False  # the user closed the window during an upload: cancel, then close
         self._lock: instance.InstanceLock | None = None
         self._lock_key = ""
+        self._help: Any = None  # the help window (one, reused and raised; ui/help.py)
 
         pos, size = self._initial_geometry()
         super().__init__(None, title=self._title(), pos=pos, size=size)
@@ -198,7 +199,7 @@ class MainFrame(wx.Frame):
         return f"InvenTree BOM Upload — {name}"
 
     def _build(self) -> None:
-        """Create the notebook with the BOM and Settings pages."""
+        """Create the top bar (Help), the notebook with the BOM and Settings pages and the F1 shortcut."""
         self.notebook = wx.Notebook(self)
         self.bom_page = wx.Panel(self.notebook)
         self.settings_page = SettingsPanel(
@@ -207,7 +208,21 @@ class MainFrame(wx.Frame):
         self.notebook.AddPage(self.bom_page, "BOM")
         self.notebook.AddPage(self.settings_page, "Settings")
         self._build_bom_page()
+        # The top bar: the Help button on the right (F1 does the same).
+        bar = wx.Panel(self)
+        bar_sizer = wx.BoxSizer(wx.HORIZONTAL)
+        bar_sizer.AddStretchSpacer(1)
+        self.help_btn = wx.Button(bar, label="Help")
+        self.help_btn.SetToolTip("Open the help at the page you are on (F1).")
+        self.help_btn.Bind(wx.EVT_BUTTON, lambda _e: self.on_help())
+        bar_sizer.Add(self.help_btn, 0, wx.ALL, px(6))
+        bar.SetSizer(bar_sizer)
+        self.top_bar = bar
+        self._help_id = wx.NewIdRef()
+        self.Bind(wx.EVT_MENU, lambda _e: self.on_help(), id=self._help_id)
+        self.SetAcceleratorTable(wx.AcceleratorTable([(wx.ACCEL_NORMAL, wx.WXK_F1, self._help_id)]))
         sizer = wx.BoxSizer(wx.VERTICAL)
+        sizer.Add(bar, 0, wx.EXPAND)
         sizer.Add(self.notebook, 1, wx.EXPAND)
         self.SetSizer(sizer)
 
@@ -1175,6 +1190,30 @@ class MainFrame(wx.Frame):
         if not was_configured and self._configured():
             self.settings_page.set_first_run(False)
             self.notebook.SetSelection(0)
+
+    # -- help -------------------------------------------------------------------------------------------
+
+    def on_help(self) -> None:
+        """The Help button / F1: the help at the topic of the page shown (BOM or Settings)."""
+        from .help import topic_of
+
+        self.show_help(topic_of(self.notebook.GetPageText(self.notebook.GetSelection())))
+
+    def show_help(self, topic: str, anchor: str = "") -> None:
+        """The help at a section, or at an anchor within it (an (i) button next to a setting).
+
+        One window, reused and raised. It is enabled first: a modal dialog that is open meanwhile (the
+        overwrite confirmation) disabled the windows that existed when it opened, and a disabled help could
+        neither scroll nor be read.
+        """
+        from .help import HelpWindow
+
+        if self._help and self._help.IsShown():  # a closed one is hidden until wx deletes it
+            self._help.show(topic, anchor)
+        else:
+            self._help = HelpWindow(self, topic, anchor)
+        self._help.Enable(True)
+        self._help.Raise()
 
     # -- closing ----------------------------------------------------------------------------------------
 

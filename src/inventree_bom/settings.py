@@ -78,6 +78,12 @@ def settings_dir() -> Path:
     override = os.environ.get(CONFIG_DIR_ENV)
     if override:
         return Path(override)
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        # Safety net: a test that forgot to isolate itself must fail instead of overwriting real user data.
+        raise RuntimeError(
+            f"Refusing to use the real settings folder under pytest: set {CONFIG_DIR_ENV} to a temporary "
+            "folder (tests/conftest.py does this for every test)."
+        )
     if sys.platform == "win32":
         base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
         return Path(base) / "InvenTreeBOM"
@@ -276,6 +282,18 @@ def _write_token_file(tokens: dict[str, str]) -> None:
     _atomic_write(_token_file(), json.dumps(tokens, indent=2), mode=0o600)
 
 
+# Backends of the operating system's own credential stores (Windows Credential Manager, macOS Keychain,
+# Secret Service / KWallet on Linux): tests must never reach these.
+_REAL_KEYRING_MODULES = (
+    "keyring.backends.Windows",
+    "keyring.backends.macOS",
+    "keyring.backends.SecretService",
+    "keyring.backends.kwallet",
+    "keyring.backends.libsecret",
+    "keyring.backends.chainer",
+)
+
+
 def _keyring_usable() -> bool:
     """Return True when the active keyring backend is a real one (not the fail / null backend)."""
     try:
@@ -286,6 +304,12 @@ def _keyring_usable() -> bool:
         return False
     if type(backend).__module__.startswith("keyring.backends.null"):
         return False
+    if os.environ.get("PYTEST_CURRENT_TEST") and type(backend).__module__.startswith(_REAL_KEYRING_MODULES):
+        # Safety net: never read or write the user's real credential store from a test.
+        raise RuntimeError(
+            f"Refusing to use the real OS keyring ({type(backend).__module__}) under pytest: install an "
+            "in-memory backend with keyring.set_keyring (tests/conftest.py does this for every test)."
+        )
     return getattr(backend, "priority", 1) > 0
 
 

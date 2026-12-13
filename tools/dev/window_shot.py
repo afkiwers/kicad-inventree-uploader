@@ -646,6 +646,9 @@ def main() -> int:
     # The dev server's address and token are read only when a state needs the server.
     url, token = ("http://127.0.0.1:1", "") if set(names) <= OFFLINE_STATES else load_env()
     out = Path(args.out).resolve()
+    # Never the user's real settings or credential store, not even between two states or before the first.
+    os.environ["INVENTREE_BOM_CONFIG_DIR"] = tempfile.mkdtemp(prefix="invbom-shot-base-")
+    keyring.set_keyring(MemoryKeyring())
     app = wx.App()
     if args.dark:
         app.SetAppearance(wx.App.Appearance.Dark)

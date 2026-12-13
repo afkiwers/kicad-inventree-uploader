@@ -1,0 +1,502 @@
+[
+ {
+  "ref": "R1",
+  "value": "10k",
+  "footprint": "Resistor_SMD:R_0603_1608Metric",
+  "fields": {
+   "InvenTree": "RES-10K-0603",
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": false,
+  "in_schematic": true
+ },
+ {
+  "ref": "R2",
+  "value": "10k",
+  "footprint": "Resistor_SMD:R_0603_1608Metric",
+  "fields": {
+   "InvenTree": "RES-10K-0603",
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": false,
+  "in_schematic": true
+ },
+ {
+  "ref": "R3",
+  "value": "10k",
+  "footprint": "Resistor_SMD:R_0603_1608Metric",
+  "fields": {
+   "InvenTree": "RES-10K-0603",
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": false,
+  "in_schematic": true
+ },
+ {
+  "ref": "R4",
+  "value": "10k",
+  "footprint": "Resistor_SMD:R_0603_1608Metric",
+  "fields": {
+   "InvenTree": "RES-10K-0603",
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": false,
+  "in_schematic": true
+ },
+ {
+  "ref": "R5",
+  "value": "10k",
+  "footprint": "Resistor_SMD:R_0603_1608Metric",
+  "fields": {
+   "InvenTree": "1",
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": false,
+  "in_schematic": true
+ },
+ {
+  "ref": "R6",
+  "value": "10k",
+  "footprint": "Resistor_SMD:R_0603_1608Metric",
+  "fields": {
+   "InvenTree": "1",
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": false,
+  "in_schematic": true
+ },
+ {
+  "ref": "R7",
+  "value": "1k",
+  "footprint": "Resistor_SMD:R_0603_1608Metric",
+  "fields": {
+   "InvenTree": "RES-1K-0603",
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": false,
+  "in_schematic": true
+ },
+ {
+  "ref": "R8",
+  "value": "1k",
+  "footprint": "Resistor_SMD:R_0603_1608Metric",
+  "fields": {
+   "InvenTree": "RES-1K-0603",
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": false,
+  "in_schematic": true
+ },
+ {
+  "ref": "R9",
+  "value": "4.7k",
+  "footprint": "Resistor_SMD:R_0402_1005Metric",
+  "fields": {
+   "InvenTree": "res-4k7-0402",
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": false,
+  "in_schematic": true
+ },
+ {
+  "ref": "R10",
+  "value": "100R",
+  "footprint": "Resistor_SMD:R_0603_1608Metric",
+  "fields": {
+   "InvenTree": "3",
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": false,
+  "in_schematic": true
+ },
+ {
+  "ref": "C1",
+  "value": "100n",
+  "footprint": "Capacitor_SMD:C_0402_1005Metric",
+  "fields": {
+   "InvenTree": "CAP-100N-0402",
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": false,
+  "in_schematic": true
+ },
+ {
+  "ref": "C2",
+  "value": "100n",
+  "footprint": "Capacitor_SMD:C_0402_1005Metric",
+  "fields": {
+   "InvenTree": "CAP-100N-0402",
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": false,
+  "in_schematic": true
+ },
+ {
+  "ref": "C3",
+  "value": "100n",
+  "footprint": "Capacitor_SMD:C_0402_1005Metric",
+  "fields": {
+   "InvenTree": "CAP-100N-0402",
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": false,
+  "in_schematic": true
+ },
+ {
+  "ref": "C4",
+  "value": "100n",
+  "footprint": "Capacitor_SMD:C_0402_1005Metric",
+  "fields": {
+   "InvenTree": "CAP-100N-0402",
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": false,
+  "in_schematic": true
+ },
+ {
+  "ref": "C5",
+  "value": "100n",
+  "footprint": "Capacitor_SMD:C_0402_1005Metric",
+  "fields": {
+   "InvenTree": "CAP-100N-0402",
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": false,
+  "in_schematic": true
+ },
+ {
+  "ref": "C6",
+  "value": "100n",
+  "footprint": "Capacitor_SMD:C_0402_1005Metric",
+  "fields": {
+   "InvenTree": "CAP-100N-0402",
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": false,
+  "in_schematic": true
+ },
+ {
+  "ref": "C7",
+  "value": "10u",
+  "footprint": "Capacitor_SMD:C_0805_2012Metric",
+  "fields": {
+   "InvenTree": "CAP-10U-0805",
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": false,
+  "in_schematic": true
+ },
+ {
+  "ref": "C8",
+  "value": "10u",
+  "footprint": "Capacitor_SMD:C_0805_2012Metric",
+  "fields": {
+   "InvenTree": "CAP-10U-0805",
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": false,
+  "in_schematic": true
+ },
+ {
+  "ref": "C9",
+  "value": "22p",
+  "footprint": "Capacitor_SMD:C_0402_1005Metric",
+  "fields": {
+   "InvenTree": "CAP-22P-0402",
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": false,
+  "in_schematic": true
+ },
+ {
+  "ref": "C10",
+  "value": "27p",
+  "footprint": "Capacitor_SMD:C_0402_1005Metric",
+  "fields": {
+   "InvenTree": "CAP-22P-0402",
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": false,
+  "in_schematic": true
+ },
+ {
+  "ref": "C11",
+  "value": "1u",
+  "footprint": "Capacitor_SMD:C_0603_1608Metric",
+  "fields": {
+   "InvenTree": "CAP-1U-0603",
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": false,
+  "in_schematic": true
+ },
+ {
+  "ref": "U1",
+  "value": "STM32G0B1",
+  "footprint": "Package_QFP:LQFP-48_7x7mm_P0.5mm",
+  "fields": {
+   "InvenTree": "IC-STM32G0",
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": false,
+  "in_schematic": true
+ },
+ {
+  "ref": "U3",
+  "value": "TLV6001",
+  "footprint": "Package_TO_SOT_SMD:SOT-23-5",
+  "fields": {
+   "InvenTree": "IC-OPA-TLV",
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": false,
+  "in_schematic": true
+ },
+ {
+  "ref": "J1",
+  "value": "USB-C",
+  "footprint": "Connector_USB:USB_C_Receptacle",
+  "fields": {
+   "InvenTree": "CON-USB-C",
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": false,
+  "in_schematic": true
+ },
+ {
+  "ref": "J2",
+  "value": "Header 1x4",
+  "footprint": "Connector_PinHeader:PinHeader_1x04_P2.54mm",
+  "fields": {
+   "InvenTree": "CON-HDR-1X4",
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": false,
+  "in_schematic": true
+ },
+ {
+  "ref": "J3",
+  "value": "JST PH 2",
+  "footprint": "Connector_JST:JST_PH_B2B-PH-K",
+  "fields": {
+   "InvenTree": "CON-JST-PH2",
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": false,
+  "in_schematic": true
+ },
+ {
+  "ref": "D1",
+  "value": "SS14",
+  "footprint": "Diode_SMD:D_SOD-123",
+  "fields": {
+   "InvenTree": "DIO-SCHOTTKY-SOD123",
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": false,
+  "in_schematic": true
+ },
+ {
+  "ref": "LED1",
+  "value": "green",
+  "footprint": "LED_SMD:LED_0603_1608Metric",
+  "fields": {
+   "InvenTree": "LED-GRN-0603",
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": false,
+  "in_schematic": true
+ },
+ {
+  "ref": "L1",
+  "value": "10uH",
+  "footprint": "Inductor_SMD:L_1008_2520Metric",
+  "fields": {
+   "InvenTree": "IND-10U-1008",
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": false,
+  "in_schematic": true
+ },
+ {
+  "ref": "MH1",
+  "value": "M3 standoff",
+  "footprint": "MountingHole:MountingHole_3.2mm_M3",
+  "fields": {
+   "InvenTree": "MECH-STANDOFF-M3",
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": false,
+  "in_schematic": true
+ },
+ {
+  "ref": "MH2",
+  "value": "M3 standoff",
+  "footprint": "MountingHole:MountingHole_3.2mm_M3",
+  "fields": {
+   "InvenTree": "MECH-STANDOFF-M3",
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": false,
+  "in_schematic": true
+ },
+ {
+  "ref": "MH3",
+  "value": "M3 standoff",
+  "footprint": "MountingHole:MountingHole_3.2mm_M3",
+  "fields": {
+   "InvenTree": "MECH-STANDOFF-M3",
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": false,
+  "in_schematic": true
+ },
+ {
+  "ref": "MH4",
+  "value": "M3 standoff",
+  "footprint": "MountingHole:MountingHole_3.2mm_M3",
+  "fields": {
+   "InvenTree": "MECH-STANDOFF-M3",
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": false,
+  "in_schematic": true
+ },
+ {
+  "ref": "R20",
+  "value": "10k",
+  "footprint": "Resistor_SMD:R_0603_1608Metric",
+  "fields": {
+   "InvenTree": "RES-NOPE-9999",
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": false,
+  "in_schematic": true
+ },
+ {
+  "ref": "C20",
+  "value": "100n",
+  "footprint": "Capacitor_SMD:C_0603_1608Metric",
+  "fields": {
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": false,
+  "in_schematic": true
+ },
+ {
+  "ref": "TP1",
+  "value": "TestPoint",
+  "footprint": "TestPoint:TestPoint_Pad_D1.0mm",
+  "fields": {
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": false,
+  "in_schematic": true
+ },
+ {
+  "ref": "Y1",
+  "value": "8MHz",
+  "footprint": "Crystal:Crystal_SMD_3225-4Pin",
+  "fields": {
+   "InvenTree": "",
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": false,
+  "in_schematic": true
+ },
+ {
+  "ref": "R30",
+  "value": "0R",
+  "footprint": "Resistor_SMD:R_0603_1608Metric",
+  "fields": {
+   "InvenTree": "RES-0R-0603",
+   "Manufacturer": "Generic"
+  },
+  "dnp": true,
+  "exclude_from_bom": false,
+  "in_schematic": true
+ },
+ {
+  "ref": "FID1",
+  "value": "Fiducial",
+  "footprint": "Fiducial:Fiducial_1mm_Mask2mm",
+  "fields": {
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": true,
+  "in_schematic": true
+ },
+ {
+  "ref": "FID2",
+  "value": "Fiducial",
+  "footprint": "Fiducial:Fiducial_1mm_Mask2mm",
+  "fields": {
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": true,
+  "in_schematic": true
+ },
+ {
+  "ref": "R31",
+  "value": "10k",
+  "footprint": "Resistor_SMD:R_0805_2012Metric",
+  "fields": {
+   "InvenTree": "RES-OBSOLETE-0805",
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": false,
+  "in_schematic": true
+ },
+ {
+  "ref": "MOD1",
+  "value": "Daughter board",
+  "footprint": "Module:Daughter",
+  "fields": {
+   "InvenTree": "PCBA-DEMO",
+   "Manufacturer": "Generic"
+  },
+  "dnp": false,
+  "exclude_from_bom": false,
+  "in_schematic": true
+ }
+]

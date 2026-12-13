@@ -1,0 +1,396 @@
+<html><body bgcolor="@BG@" text="@TEXT@" link="@LINK@">
+<a name="top"></a>
+<h2>InvenTree BOM Upload help</h2>
+<p>This plugin reads the footprints of the board that is open in KiCad's PCB editor and writes them as the bill of
+materials (BOM) of an assembly part in your InvenTree server. It shows the differences against the BOM that is
+already there and changes the server only after you confirm. This page explains each part of the window and what
+the plugin does with your data. <b>F1</b> (or <b>Help</b> at the top right) opens it at the page you are on; the
+small <b>(i)</b> buttons next to a setting open it at that setting. Links within this page jump to their section;
+others open in your web browser. The sidebar lists the sections and marks the one you are reading; <b>Search</b>
+(Ctrl+F) shows the sections that mention a word, the word marked (Enter: the next one).</p>
+
+<p><b>Contents</b></p>
+<ul>
+<li><a href="#start">Getting started</a></li>
+<li><a href="#workflow">Using the BOM page</a> · <a href="#table">Reading the table</a></li>
+<li><a href="#ids">How the InvenTree ID of a part is resolved</a></li>
+<li><a href="#grouping">Grouping and designators</a></li>
+<li><a href="#skipped">DNP, excluded and board-only footprints</a></li>
+<li><a href="#existing">Existing BOMs: differences, Overwrite and keeping lines</a></li>
+<li><a href="#blocks">What blocks an upload</a></li>
+<li><a href="#unmatched">Unmatched parts and linking by search</a></li>
+<li><a href="#report">The upload report</a></li>
+<li><a href="#settings">Settings reference</a></li>
+<li><a href="#security">Security: the token, TLS and plain http</a></li>
+<li><a href="#troubleshooting">Troubleshooting</a></li>
+<li><a href="#limits">Limitations</a></li>
+</ul>
+
+<hr><a name="start"></a><h3>Getting started</h3>
+<p>You need:</p>
+<ul>
+<li><b>KiCad 10 or newer</b> with its API switched on: <b>Preferences › Plugins › Enable KiCad API</b>. The PCB
+  editor must be open with your board; the plugin is started from its toolbar button <b>Upload BOM to
+  InvenTree</b> and reads the board through that API.</li>
+<li><b>An InvenTree server</b> that your computer can reach (InvenTree 0.17 or newer, API version 300 or newer;
+  tested against InvenTree 1.7.3).</li>
+<li><b>An InvenTree user</b> who may edit the BOM of the assembly. The plugin acts with that user's permissions; a
+  write the server refuses is reported on its line.</li>
+<li><b>Parts that already exist in InvenTree.</b> The plugin only writes BOM lines; it never creates parts.</li>
+</ul>
+<h4>First-time setup</h4>
+<p>Without a server address or token the window opens on the <b>Settings</b> page with a welcome hint.</p>
+<ol>
+<li><b>Server URL.</b> The address you use in your browser to reach InvenTree, for example
+  <code>https://inventree.example.com</code>. A missing <code>https://</code> is added, the scheme and host are
+  written in lower case, a trailing slash or <code>/api</code> is removed. An address with a user name or password
+  in it (<code>user:pass@host</code>) is refused: use the token. A plain <code>http://</code> address to another
+  computer is flagged, see <a href="#security-http">plain http</a>.</li>
+<li><b>API token.</b> In InvenTree open your user menu › <b>Account settings</b> › <b>Access tokens</b> and create
+  a token. Copy it as soon as InvenTree shows it and paste it into the <b>API token</b> field. Give the token its
+  own name so that you can revoke it later without disturbing anything else. The token is used with your user's
+  permissions, so use a user that can edit BOMs and nothing more than needed.</li>
+<li><b>Test connection</b> tries the typed address and token without saving anything. Success reads
+  <i>Connected to InvenTree 1.7.3 (API 570) as your-name</i>; a failure says what is wrong (see
+  <a href="#troubleshooting">Troubleshooting</a>).</li>
+<li><b>InvenTree ID field.</b> The name of the footprint field that tells which InvenTree part a footprint is
+  (default <code>InvenTree</code>). The drop-down offers the field names found on the open board. Read
+  <a href="#ids">How the InvenTree ID of a part is resolved</a> before you fill the fields in.</li>
+<li><b>Save settings.</b> The token goes into the operating system's credential store (see
+  <a href="#security-token">Token storage</a>), everything else into the settings file (see
+  <a href="#settings">Settings reference</a>). The first time the address and token are complete, the window
+  switches to the BOM page.</li>
+</ol>
+<p>Put the ID of each part into a field of its symbol in the schematic, so that it reaches the footprint on the
+board (Tools › Update PCB from Schematic in the PCB editor copies the symbol's fields to the footprints), then
+press <b>Refresh from board</b> in the plugin.</p>
+
+<hr><a name="workflow"></a><h3>Using the BOM page</h3>
+<ol>
+<li><b>The window loads.</b> It reads the board from KiCad (<i>Reading board from KiCad…</i>), looks up the
+  InvenTree IDs it found (<i>Looking up N part IDs in InvenTree…</i>) and opens the assembly you used last time for
+  this board file again (the choice is remembered per board).</li>
+<li><b>Pick the target assembly.</b> Type a name, IPN or description into <b>Target assembly in InvenTree</b>. The
+  search starts a moment after you stop typing. Only <b>active assemblies</b> are offered; revisions of an assembly
+  are listed separately (they have the same IPN), and a locked assembly is marked with a lock symbol. ↑ ↓ move in
+  the list, <b>Enter</b> or a click picks, <b>Esc</b> closes the list. With nothing typed, the first matches are
+  offered as soon as the field has the focus. The chosen assembly is shown as <i>IPN · name · Rev (pk N)</i> with
+  <b>Change…</b> (search again; <b>Esc</b> or <i>Keep the current assembly</i> goes back) and <b>Open in
+  InvenTree</b> (its page in your web browser).</li>
+<li><b>Read the table.</b> One row per InvenTree part, with a status and, against an existing BOM, what an upload
+  would change. See <a href="#table">Reading the table</a>. Click a row for its details: every designator, the
+  warnings and what the upload would do to that line. Click a column header to sort (a second click reverses);
+  the default order puts what needs attention first.</li>
+<li><b>Filter.</b> <b>All</b>, <b>Problems</b> (warnings, unmatched parts, errors) and <b>Changes</b> (added,
+  changed, removed; available once an assembly is chosen), each with its count.</li>
+<li><b>Fix what is wrong.</b> Correct the field in KiCad and press <b>Refresh from board</b>, or link an
+  unmatched part by hand (<a href="#unmatched">Unmatched parts</a>).</li>
+<li><b>Upload.</b> <b>Upload BOM</b> when the assembly has no BOM lines yet (it starts at once, there is nothing to
+  overwrite); <b>Overwrite BOM…</b> when it has some (you confirm first, see
+  <a href="#existing">Existing BOMs</a>). A progress bar and <b>Cancel upload</b> appear while it runs. The result
+  is the <a href="#report">upload report</a>.</li>
+</ol>
+<p>The other buttons: <b>Refresh from board</b> reads KiCad again and looks the IDs up again (use it after you
+changed the board or the schematic); <b>Copy BOM as CSV</b> copies the board's side of the table (IPN, name,
+quantity, references, value, footprint, status, note; server-only rows are left out) to the clipboard. Settings
+that change the grouping (include DNP, compress references) take effect at once, without asking the server.</p>
+<p><b>One window per board.</b> A second start for the same board says so and closes; two windows could overwrite
+each other's uploads. The window's size and position are remembered. While an upload runs, the Settings page, the
+search and Refresh are disabled, and closing the window asks whether to cancel the upload first (it stops after
+the step it is on and the window then closes).</p>
+
+<hr><a name="table"></a><h3>Reading the table</h3>
+<p>Columns: <b>Status</b>, <b>IPN</b>, <b>Name</b>, <b>Qty</b> (a changed quantity reads <i>2 → 3</i>:
+server → board), <b>References</b> (designators), <b>Value</b>, <b>Footprint</b>, <b>Note</b> (the line's note on
+the server, or the warning text). Value and footprint come from the board and are for your information only; they
+are not uploaded.</p>
+<table border='1' cellpadding='3' cellspacing='0'>
+<tr><th>Status</th><th>Row colour</th><th>Meaning</th></tr>
+<tr><td valign='top'>✓ Ready</td><td valign='top'>none</td><td valign='top'>Matched to an InvenTree part; no assembly is chosen yet to compare with.</td></tr>
+<tr><td valign='top'>✓ Same</td><td valign='top'>none</td><td valign='top'>The line is identical on the server: same part, quantity and designators. It is not touched.</td></tr>
+<tr><td valign='top'>+ Added</td><td bgcolor="#DDF2DE"><font color="#1B1B1B">green</font></td><td valign='top'>The part is not in the assembly's BOM; the upload creates the line.</td></tr>
+<tr><td valign='top'>~ Changed</td><td bgcolor="#FFF1BD"><font color="#1B1B1B">yellow</font></td><td valign='top'>The part is in the BOM, but the quantity or the set of designators differs. Only the differing fields are written.</td></tr>
+<tr><td valign='top'>− Removed</td><td bgcolor="#F9D6DA"><font color="#1B1B1B">red</font></td><td valign='top'>A line the server has and the board does not. Overwrite deletes it (unless you keep existing lines).</td></tr>
+<tr><td valign='top'>⚠ Warning</td><td bgcolor="#FFF8E1"><font color="#1B1B1B">pale yellow</font></td><td valign='top'>The line can be uploaded but something is odd: different values or footprints on one part, a part that is inactive in InvenTree, or one not marked as a component. A ⚠ after another status means the same.</td></tr>
+<tr><td valign='top'>✗ Unmatched</td><td bgcolor="#ECECEC"><font color="#A8202F">grey, red text</font></td><td valign='top'>Board parts without an InvenTree part (no ID, not found, ambiguous). They are skipped. See <a href="#unmatched">Unmatched parts</a>.</td></tr>
+<tr><td valign='top'>✗ Error</td><td bgcolor="#F9D6DA"><font color="#A8202F">red, red text</font></td><td valign='top'>The line cannot be written, for example the part is the target assembly itself. It blocks the upload; see <a href="#blocks">What blocks an upload</a>.</td></tr>
+<tr><td valign='top'>? Not checked</td><td bgcolor="#F2F2F2"><font color="#707070">grey</font></td><td valign='top'>InvenTree could not be asked (the banner says why); the board's parts are listed grouped by their ID but not looked up.</td></tr>
+</table>
+<p>A status followed by <i>· linked</i> means you picked the InvenTree part by hand for this upload.</p>
+<p><b>The banner</b> above the table says in words what is going on: blue for information (<i>choose an assembly</i>,
+<i>loading</i>), green when the InvenTree BOM already matches the board, yellow when there are differences or a
+notice, red for errors and blocks. Its buttons are <b>Open settings</b>, <b>Retry</b>, <b>Refresh from board</b> and
+<b>Choose another assembly</b>, whichever applies. The summary line shows, for example, <i>38 parts on board · 12
+BOM lines · 3 unmatched (skipped) · 2 DNP · 1 excluded</i>.</p>
+
+<hr><a name="ids"></a><h3>How the InvenTree ID of a part is resolved</h3>
+<p>The plugin reads one field of every footprint, the one named in Settings under <b>InvenTree ID field</b>. The
+field name is compared without regard to case or surrounding blanks, the value has surrounding blanks removed.
+The value says which InvenTree part the footprint is.</p>
+<a name="ids-autodetect"></a><h4>Primary key or IPN: decided from the text</h4>
+<ul>
+<li>A <b>plain number without leading zero</b> (ASCII digits only, up to 9 of them) such as <code>42</code> is the
+  InvenTree <b>part ID</b> (primary key, pk; it is in the part's web address). If no part has that pk, the number
+  is tried as an IPN instead, for shops whose IPNs are numbers.</li>
+<li><b>Anything else</b> is an <b>IPN</b> (internal part number): <code>RES-10K-0603</code>, and also
+  <code>0603</code> or <code>007</code>, because a leading zero means it is not a pk. IPNs are compared <b>without
+  regard to case</b> (the server does that too): <code>res-10k</code> finds <code>RES-10K</code>.</li>
+</ul>
+<h4>When several parts have the same IPN</h4>
+<p>Revisions of a part share their IPN. The plugin takes the one whose IPN matches the text exactly, including the
+case, if there is exactly one; otherwise the one that is <b>active</b>, if there is exactly one. If that still
+leaves several, the line is <b>ambiguous</b>: it is unmatched with the reason <i>ambiguous IPN: N parts</i> and the
+details pane lists the candidates (<i>Could be: …</i>). Put the pk into the field to be exact, or deactivate the
+old revisions in InvenTree.</p>
+<h4>Other cases</h4>
+<ul>
+<li><b>Inactive</b> parts are found and used, but the line carries the warning <i>part is inactive in
+  InvenTree</i>; a part that is not marked as a <b>component</b> gets <i>part is not marked as a component in
+  InvenTree</i>.</li>
+<li>No such part: the reason is <i>not found</i>. A footprint whose field is missing or empty: <i>no InvenTree
+  field</i> (with your field's name). Both are unmatched, see <a href="#unmatched">Unmatched parts</a>.</li>
+<li>Two different texts that name the same part (<code>42</code> and <code>RES-10K</code>) end up on one line.</li>
+<li>A server problem while looking up (token rejected, server down) is shown in the banner; the table then lists
+  the board's parts as <i>Not checked</i>.</li>
+</ul>
+<p>Where to put the field: on the schematic symbol (a custom field with the name from Settings), then update the PCB
+from the schematic. Only the fields of the <b>footprints on the board</b> are read; the schematic file is not.</p>
+
+<hr><a name="grouping"></a><h3>Grouping and designators</h3>
+<ul>
+<li>Footprints that resolve to the same InvenTree part become <b>one BOM line</b>. Its <b>quantity is the number of
+  designators</b> (each footprint counts one; a multi-unit symbol is one footprint).</li>
+<li>The designators are written to the line's <i>Reference</i> field, naturally sorted (<code>R2</code> before
+  <code>R10</code>), separated by commas: <code>R1, R2, R3, R5</code>.</li>
+<li><a name="grouping-compress"></a><b>Compress references</b> (Settings) writes runs of three or more consecutive
+  numbers with the same prefix as a range: <code>R1-R3, R5</code>. Two in a row stay separate. When comparing with
+  the server only the <i>set</i> of designators counts, so <code>R1-R3</code> and <code>R1, R2, R3</code> are
+  equal and a different notation alone never causes an update.</li>
+<li>If footprints of one part carry different values or footprint names, the line gets a ⚠ warning
+  (<i>different values on one part: …</i>); the first value is shown. The plugin does not upload values.</li>
+<li>The designators must be unique and annotated, or the upload is blocked, see
+  <a href="#blocks">What blocks an upload</a>.</li>
+</ul>
+
+<hr><a name="skipped"></a><h3>DNP, excluded and board-only footprints</h3>
+<ul>
+<li>Footprints with the attribute <b>Exclude from bill of materials</b> are always skipped (reason <i>excluded from
+  BOM</i>).</li>
+<li>Footprints with the attribute <b>Not in schematic</b> (board-only items such as logos or fiducials) are always
+  skipped (reason <i>not in schematic</i>).</li>
+<li><a name="skipped-dnp"></a>Footprints marked <b>Do not populate</b> (DNP) are skipped unless
+  <b>Include DNP parts</b> is ticked in Settings. When it is ticked they are part of the BOM like any other
+  footprint: the plugin writes only quantity and designators, so a DNP part counts as a fitted one. Leave it off
+  for a BOM of what is actually built.</li>
+</ul>
+<p>Skipped parts are counted in the summary line (<i>2 DNP</i>, <i>1 excluded</i>) and listed with their reason
+under <i>Not uploaded</i> in the <a href="#report">upload report</a>. KiCad <b>design variants</b> are not
+supported: the BOM is built from the footprints as they are, a variant's own DNP or exclude settings are not
+applied.</p>
+
+<hr><a name="existing"></a><h3>Existing BOMs: differences, Overwrite and keeping lines</h3>
+<p>When the assembly already has BOM lines, the board's lines are compared with them <b>by part</b>. A line is
+<b>changed</b> when its quantity differs or its set of designators differs. The page then offers <b>Overwrite
+BOM…</b>: the board is the truth.</p>
+<ul>
+<li><b>Changed</b> lines are updated: only the fields that differ (quantity, references) are sent, so the line's
+  <b>note</b> and its flags (optional, consumable, ...) stay.</li>
+<li><b>Unchanged</b> lines are not touched at all, so their notes stay too.</li>
+<li><b>Added</b> lines are created with quantity and references (no note; the server's defaults for the flags).</li>
+<li><b>Removed</b> lines (on the server, not on the board) are deleted.</li>
+<li>Lines the assembly <b>inherits from a template part</b> are never edited or deleted.</li>
+<li>If the server has <b>two lines for the same part</b>, the first is updated and the extra one shows as Removed
+  (<i>duplicate line for the same part</i>).</li>
+<li>The writes go in the order: updates, creates, deletes. A failure part-way therefore never leaves the BOM
+  emptier than necessary; the run goes on after a failed line and reports it.</li>
+</ul>
+<h4>The confirmation</h4>
+<p>Overwrite opens a dialog with the counts (<i>+5 added, ~2 changed, −1 removed, …</i>) and the list of what
+changes (<b>−</b> deleted, <b>~</b> changed with the old and new quantity and the designators that come and go,
+<b>+</b> added, <b>=</b> kept). If board parts are unmatched while lines would be removed or reduced, a yellow box
+warns and names those parts: <i>some of the lines to be removed may belong to them</i>. An empty BOM needs no
+confirmation: <b>Upload BOM</b> only creates lines and starts at once. When the BOM already matches, the button is
+greyed and the banner is green.</p>
+<a name="existing-keep"></a><h4>Don't remove or reduce existing lines (add and update only)</h4>
+<p>This checkbox appears in the confirmation when at least one server line would be removed or reduced (its
+quantity lowered or designators dropped). Ticked, the upload only adds and extends:</p>
+<ul>
+<li>lines the board does not have <b>stay</b> on the server;</li>
+<li>a changed line never gets a lower quantity or loses designators: it gets the <b>larger</b> quantity (of the
+  board's, the server's and the number of designators in the union) and the <b>union</b> of both designator
+  sets;</li>
+<li>whatever was left alone is listed as <i>kept</i> in the confirmation and in the report.</li>
+</ul>
+<p><b>Why it is ticked when there are unmatched parts.</b> An unmatched board part is skipped, so the server line
+that belongs to it looks as if it were not on the board and would be deleted, although the part is on the board:
+usually its ID is only missing or mistyped. Keeping lines is the safe choice until that is fixed. Untick it only
+when you are sure that the board is the whole truth; the list and the counts in the dialog follow the checkbox, so
+you can compare both outcomes before pressing <b>Overwrite</b>. With no unmatched parts it starts unticked.</p>
+<p>Before anything is written the plugin fetches the assembly and its BOM again and compares them with what you
+confirmed; see <a href="#blocks-stale">Somebody changed the BOM meanwhile</a>.</p>
+
+<hr><a name="blocks"></a><h3>What blocks an upload</h3>
+<p>A block shows as a red banner, <b>Upload BOM</b> is greyed and its tooltip gives the reason. Nothing is written
+while a block stands.</p>
+<ul>
+<li><b>Two footprints with one designator</b> (<i>R1 is used by 2 footprints</i>): the quantities would be wrong.
+  Fix the annotation in KiCad, then <b>Refresh from board</b>. Only footprints that are part of the BOM count (not
+  skipped DNP or excluded ones).</li>
+<li><b>A footprint that is not annotated</b> (<code>R?</code> or no reference at all): annotate the schematic,
+  then Refresh.</li>
+<li><b>The target assembly is locked, inactive or not an assembly</b> in InvenTree: unlock or activate it there,
+  or press <b>Choose another assembly</b>. The search offers only active assemblies, but an assembly can be locked
+  after you chose it.</li>
+<li><b>A part inside its own BOM</b>: a board part whose InvenTree part is the target assembly itself
+  (<i>the assembly cannot contain itself</i>). Fix that part's InvenTree ID.</li>
+<li><b>A problem with KiCad or the server</b> (banner with <b>Retry</b> / <b>Open settings</b>): see
+  <a href="#troubleshooting">Troubleshooting</a>.</li>
+</ul>
+<a name="blocks-stale"></a><h4>Somebody changed the BOM meanwhile</h4>
+<p>When you confirm, the plugin first fetches the assembly and its BOM again. If the BOM is no longer what you
+looked at (somebody edited it, or the assembly was locked or deactivated), <b>nothing is written</b>. The table
+shows the new state with the notice <i>The InvenTree BOM changed since it was loaded: review the new
+differences.</i> and you decide again.</p>
+
+<hr><a name="unmatched"></a><h3>Unmatched parts and linking by search</h3>
+<p>A board part is <b>unmatched</b> when its ID field is empty or missing, no InvenTree part has that ID, or the
+IPN is ambiguous (the reason is in the Note column). Unmatched parts are <b>skipped</b> by the upload and listed
+under <i>Not uploaded</i> in the report. Footprints with the same ID (or, without an ID, the same value and
+footprint) form one row. The proper fix is to set the field in KiCad; the server lines of unmatched parts also
+explain why <a href="#existing-keep">keeping existing lines</a> is pre-ticked.</p>
+<a name="unmatched-link"></a><h4>Link part…</h4>
+<p>With <b>Link unmatched parts by search</b> ticked in Settings (off by default), you can pick the InvenTree part
+for an unmatched row by hand: select the row and press <b>Link part…</b> (or double-click it), search the InvenTree
+<b>components</b> (active ones; IPN, name, description) and pick one. All footprints of that row then count as that
+part and the row shows <i>· linked</i>.</p>
+<ul>
+<li>The link is for <b>this upload only</b>: nothing is written back to KiCad or saved. It lasts until you close
+  the window (Refresh from board keeps it).</li>
+<li><b>Unlink</b> takes it back (every link you made to that same InvenTree part).</li>
+<li>With the option off the button is disabled and its tooltip says so. It is also disabled for rows that are not
+  unmatched.</li>
+</ul>
+
+<hr><a name="report"></a><h3>The upload report</h3>
+<p>After an upload a dialog shows the headline (<i>Upload finished: assembly</i>, green; <i>… with errors</i> or
+<i>cancelled</i>, red), the summary (<i>3 created, 1 updated, 0 deleted, 5 unchanged, 1 failed</i>, plus how many
+parts were not uploaded or kept) and a list: every create / update / delete with its result and, for a failure, the
+server's message, then the groups <i>Kept on the server</i>, <i>Unchanged</i> and <i>Not uploaded</i> (unmatched
+and skipped parts, each with its reason).</p>
+<ul>
+<li><b>Copy as Markdown</b> puts the report on the clipboard as a Markdown table, for a ticket or a chat.</li>
+<li><b>Save as CSV…</b> writes it as a CSV file (UTF-8 with a byte-order mark, so Excel reads umlauts). Cells
+  that begin with <code>=</code>, <code>+</code>, <code>-</code> or <code>@</code> get a leading apostrophe so a
+  spreadsheet does not run them as a formula.</li>
+<li><b>Open in InvenTree</b> opens the assembly's page.</li>
+</ul>
+<p>A line that failed (the server refused it; the message says why) does not stop the others. After closing the
+report the window reloads the BOM from the server and shows what is left to do; the bottom line keeps <i>Last
+upload: …</i>. <b>Cancel upload</b> stops before the next step; the unfinished steps show as <i>not done</i>.</p>
+<a name="report-validate"></a><h4>Validate BOM after upload</h4>
+<p>With this option ticked (Settings), the plugin asks InvenTree to mark the assembly's BOM as <b>validated</b>
+once <b>every step went through</b> (nothing failed, nothing cancelled). InvenTree may do the work in a background
+task; the report then says <i>validation is queued on the server</i>. If only the validation fails, the BOM is
+uploaded anyway and the report says so.</p>
+
+<hr><a name="settings"></a><h3>Settings reference</h3>
+<table border='1' cellpadding='3' cellspacing='0'>
+<tr><th>Setting</th><th>What it does</th><th>Default</th></tr>
+<tr><td valign='top'><b>Server URL</b></td><td valign='top'>Address of the InvenTree server. Tidied when you leave the field (see <a href="#start">Getting started</a>). One token is kept per address.</td><td valign='top'>empty</td></tr>
+<tr><td valign='top'><b>API token</b></td><td valign='top'>Typed here once; the line under it says where the stored token is kept (<i>stored in Windows Credential Manager</i>, <i>… in the macOS Keychain</i>, <i>… in the system keyring</i>, <i>… in a plain file (not encrypted)</i> or <i>not set</i>). The field stays empty after saving; type a new token to replace it. See <a href="#security-token">Token storage</a>.</td><td valign='top'>not set</td></tr>
+<tr><td valign='top'><b>Test connection</b></td><td valign='top'>Checks address and token as typed (or the stored token) without saving: server version, API version, your user name.</td><td valign='top'>-</td></tr>
+<tr><td valign='top'><b>InvenTree ID field</b></td><td valign='top'>The footprint field that holds the InvenTree part, see <a href="#ids">How the ID is resolved</a>. The drop-down lists the fields on the open board.</td><td valign='top'><code>InvenTree</code></td></tr>
+<tr><td valign='top'><b>Link unmatched parts by search</b></td><td valign='top'>Lets you pick the part for an unmatched row by hand, for that upload only. See <a href="#unmatched-link">Link part…</a></td><td valign='top'>off</td></tr>
+<tr><td valign='top'><b>Include DNP parts</b></td><td valign='top'>Footprints marked Do not populate go into the BOM. See <a href="#skipped-dnp">DNP</a>.</td><td valign='top'>off</td></tr>
+<tr><td valign='top'><b>Compress references (R1-R4)</b></td><td valign='top'>Writes runs of three or more designators as a range. See <a href="#grouping-compress">Grouping</a>.</td><td valign='top'>off</td></tr>
+<tr><td valign='top'><b>Validate BOM after upload</b></td><td valign='top'>Marks the BOM as validated when everything went through. See <a href="#report-validate">The upload report</a>.</td><td valign='top'>off</td></tr>
+<tr><td valign='top'><b>Verify TLS certificate</b></td><td valign='top'>Checks the server's certificate. Switching it off asks first. See <a href="#security-tls">TLS</a>.</td><td valign='top'>on</td></tr>
+<tr><td valign='top'><b>Timeout (seconds)</b></td><td valign='top'>How long a request waits for the server (1 to 300). Raise it for a slow server or a big BOM.</td><td valign='top'>15</td></tr>
+<tr><td valign='top'><b>Save settings</b></td><td valign='top'>Stores the token (if you typed one) and the settings. A new address loads everything again, a changed ID field looks the IDs up again, the other options regroup the table at once.</td><td valign='top'>-</td></tr>
+<tr><td valign='top'><b>Remove stored token</b></td><td valign='top'>Deletes the stored token of the address in the field (after asking), from the credential store and from the plain-file fallback.</td><td valign='top'>-</td></tr>
+</table>
+<p>The settings are saved in <code>settings.json</code> in a folder of their own: on Windows
+<code>%LOCALAPPDATA%\InvenTreeBOM</code>, on macOS <code>~/Library/Application Support/InvenTreeBOM</code>, on
+Linux <code>~/.config/inventree-bom</code> (or under <code>$XDG_CONFIG_HOME</code>). The environment variable
+<code>INVENTREE_BOM_CONFIG_DIR</code> chooses another folder. The same file remembers the window's size and
+position, the assembly chosen for each board file and the plain-http addresses you accepted. It never holds the
+token. A damaged file is renamed to <code>settings.json.bad</code> and the defaults are used.</p>
+
+<hr><a name="security"></a><h3>Security: the token, TLS and plain http</h3>
+<a name="security-token"></a><h4>Token storage</h4>
+<ul>
+<li>The API token is kept in the <b>operating system's credential store</b> (Windows Credential Manager, macOS
+  Keychain, the system keyring on Linux), under the service name <code>inventree-bom</code>, one entry per server
+  address. It is never written to the settings file or the log (the log redacts anything that looks like a token or
+  an <code>Authorization</code> header), and it is sent only in the <code>Authorization</code> header of requests to
+  your InvenTree server.</li>
+<li>The line under the token field says where it is kept: green for the credential store, <font color="@WARN@">orange</font>
+  for the plain file.</li>
+<li><b>Plain-file fallback.</b> If the computer has no usable credential store (for example Linux without a
+  keyring service), <b>Save settings</b> asks whether to keep the token in a plain, <b>unencrypted</b> file
+  (<code>token.json</code> in the settings folder). Anybody who can read your files can then use the token. On Linux
+  and macOS the file is readable by you only; on Windows only your user profile's permissions protect it. Answer
+  <b>No</b> and nothing is stored. When a working credential store is available later, saving the token again moves
+  it there and removes it from the file.</li>
+<li>The token is only as safe as its permissions: create it for a user who can edit BOMs and no more, and revoke it
+  in InvenTree when you no longer need it.</li>
+</ul>
+<a name="security-tls"></a><h4>Verify TLS certificate</h4>
+<p>On by default: the plugin checks that the server's certificate is valid for its address, so nobody on the
+network path can pose as your server. Switch it off only for a server you trust that uses a self-signed
+certificate (for example in your own network). The plugin asks first (the answer defaults to No) because with the
+check off anybody on the path could read the token. A certificate failure reads <i>the TLS certificate of the
+server could not be verified</i>.</p>
+<a name="security-http"></a><h4>Plain http</h4>
+<p>An <code>http://</code> address sends the token unencrypted with every request. If the host is not on your own
+computer (<code>localhost</code>, <code>127.x.x.x</code> and <code>::1</code> count as local), an orange warning
+appears under the field, and <b>Test connection</b> and <b>Save settings</b> ask whether to send the token
+unencrypted anyway (default No). A Yes is remembered for that address. Use <code>https://</code> whenever the server
+offers it. The plugin never follows a redirect for a write: a server that redirects <code>http</code> to
+<code>https</code> gives <i>the server redirected the request … use that address</i>; type the <code>https</code>
+address.</p>
+<p>The plugin talks only to your InvenTree server and to KiCad's local API, and it writes only BOM lines: parts,
+categories and stock are never created or changed.</p>
+
+<hr><a name="troubleshooting"></a><h3>Troubleshooting</h3>
+<table border='1' cellpadding='3' cellspacing='0'>
+<tr><th>What you see</th><th>What to do</th></tr>
+<tr><td valign='top'><i>Cannot read the board from KiCad: cannot reach KiCad's API server</i></td><td valign='top'>Switch the API on in KiCad (<b>Preferences › Plugins › Enable KiCad API</b>), make sure the PCB editor is open with your board and start the plugin from its toolbar. Then <b>Retry</b>.</td></tr>
+<tr><td valign='top'><i>KiCad is busy and does not accept requests</i></td><td valign='top'>KiCad refuses requests while a dialog is open or a tool is active in the PCB editor (also during a zone fill). Close the dialog, press Esc in the editor, wait, then <b>Retry</b>. The plugin already waits up to 20 seconds.</td></tr>
+<tr><td valign='top'><i>KiCad 9.x found; this plugin needs KiCad 10 or newer</i></td><td valign='top'>Use KiCad 10 or newer.</td></tr>
+<tr><td valign='top'><i>kicad-python (kipy) is not installed</i></td><td valign='top'>The plugin's own Python environment was not built. Restart KiCad's PCB editor; the first start builds it and takes a minute.</td></tr>
+<tr><td valign='top'><i>the server did not accept the API token</i></td><td valign='top'>The token is wrong, expired or revoked. Create a new one in InvenTree (Account settings › Access tokens), paste it in Settings and <b>Save settings</b>. The banner's <b>Open settings</b> button takes you there.</td></tr>
+<tr><td valign='top'><i>the API token is not allowed to do this</i></td><td valign='top'>The token's user lacks the permission for that request (editing the BOM or reading parts). Use a user that has it.</td></tr>
+<tr><td valign='top'><i>InvenTree is not reachable: cannot connect to host…</i></td><td valign='top'>Check the address and port, that the server is running, your network or VPN.</td></tr>
+<tr><td valign='top'><i>the server did not answer within N s</i></td><td valign='top'>Raise <b>Timeout (seconds)</b> in Settings, or check the server's load and network.</td></tr>
+<tr><td valign='top'><i>the TLS certificate of the server could not be verified</i></td><td valign='top'>Check the address and the certificate. For a self-signed server you trust, see <a href="#security-tls">TLS</a>.</td></tr>
+<tr><td valign='top'><i>the server redirected the request</i></td><td valign='top'>Use the address that the message names (usually the <code>https://</code> one) in Settings.</td></tr>
+<tr><td valign='top'><i>does not look like an InvenTree server</i> / <i>not with InvenTree API data</i></td><td valign='top'>The address is not the root of an InvenTree server. Use the address you open in the browser (including a sub-path if InvenTree is served from one).</td></tr>
+<tr><td valign='top'><i>… is too old: this plugin needs API 300 or newer</i></td><td valign='top'>Update the server to InvenTree 0.17 or newer.</td></tr>
+<tr><td valign='top'><i>already open for this board (process N)</i></td><td valign='top'>Use the window that is already open. A window that was killed leaves a lock that the next start takes over.</td></tr>
+<tr><td valign='top'>Every row is <i>Unmatched: no InvenTree field</i></td><td valign='top'>The ID field's name in Settings does not match the field on your footprints, or the field never reached the board: update the PCB from the schematic, then <b>Refresh from board</b>.</td></tr>
+<tr><td valign='top'>The toolbar button is missing</td><td valign='top'>Restart the PCB editor after installing the plugin; on the first start KiCad builds the plugin's environment.</td></tr>
+</table>
+<p><b>The log.</b> The plugin writes <code>plugin.log</code> into its settings folder (on Windows
+<code>%LOCALAPPDATA%\InvenTreeBOM\plugin.log</code>, other systems see <a href="#settings">Settings reference</a>);
+it is rotated at about 0.5 MB with two older copies. It never holds the token, but it can mention your server address
+and part numbers: look at it before you send it to anybody.</p>
+
+<hr><a name="limits"></a><h3>Limitations</h3>
+<ul>
+<li><b>No KiCad design variants.</b> The BOM is built from the footprints as they are; a variant's own DNP or
+  exclude settings are not applied.</li>
+<li><b>Only the BOM is written</b>: quantity and designators of its lines. Parts, categories, stock and supplier data
+  are never created or changed, and the parts must already exist in InvenTree. New lines get no note; existing
+  notes and flags are never touched.</li>
+<li><b>Nothing is written back to KiCad.</b> Links made by search are for one upload; set the ID field in the
+  schematic to make a match permanent.</li>
+<li>The ID comes from a footprint field of the <b>open board</b> (the schematic is not read). One board, one
+  window.</li>
+<li>The quantity is the number of designators; there are no fractional or unit quantities.</li>
+<li>BOM lines that the assembly inherits from a template part are ignored.</li>
+<li>Revisions of an assembly are separate parts in InvenTree; choose the one the BOM belongs to.</li>
+<li>Needs KiCad 10 or newer and InvenTree API 300 or newer (InvenTree 0.17+); only InvenTree 1.7.3 has been tested
+  against.</li>
+</ul>
+</body></html>

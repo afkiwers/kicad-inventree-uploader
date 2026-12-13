@@ -1,0 +1,57 @@
+# Local InvenTree for DEVELOPMENT AND TESTS ONLY. Every credential below is a throwaway value for a server
+# that listens on localhost only. Never point this at real data.
+name: inventree-bom-dev
+
+x-inventree-env: &inventree-env
+  INVENTREE_DB_ENGINE: postgresql
+  INVENTREE_DB_NAME: inventree
+  INVENTREE_DB_USER: inventree
+  INVENTREE_DB_PASSWORD: inventree-dev-only
+  INVENTREE_DB_HOST: inventree-db
+  INVENTREE_DB_PORT: "5432"
+  INVENTREE_SITE_URL: http://localhost:8090
+  INVENTREE_LOG_LEVEL: WARNING
+  INVENTREE_AUTO_UPDATE: "True"
+  INVENTREE_ADMIN_USER: admin
+  INVENTREE_ADMIN_PASSWORD: inventree-dev-only
+  INVENTREE_ADMIN_EMAIL: admin@example.com
+  INVENTREE_GUNICORN_TIMEOUT: "90"
+
+services:
+  inventree-db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: inventree
+      POSTGRES_USER: inventree
+      POSTGRES_PASSWORD: inventree-dev-only
+    volumes:
+      - inventree-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U inventree -d inventree"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  inventree-server:
+    image: inventree/inventree:stable
+    command: gunicorn -c ./gunicorn.conf.py InvenTree.wsgi -b 0.0.0.0:8000 --chdir /home/inventree/src/backend/InvenTree
+    depends_on:
+      inventree-db:
+        condition: service_healthy
+    environment: *inventree-env
+    ports:
+      - "127.0.0.1:8090:8000"
+    volumes:
+      - inventree-data:/home/inventree/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/api/')"]
+      interval: 10s
+      timeout: 10s
+      retries: 60
+      start_period: 60s
+    restart: unless-stopped
+
+volumes:
+  inventree-db-data:
+  inventree-data:

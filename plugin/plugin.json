@@ -1,0 +1,22 @@
+{
+  "$schema": "https://go.kicad.org/api/schemas/v1",
+  "identifier": "io.github.afkiwers.inventree-bom",
+  "name": "InvenTree BOM Uploader",
+  "description": "Uploads the board's BOM to an InvenTree server.",
+  "runtime": {
+    "type": "python",
+    "min_version": "3.11"
+  },
+  "actions": [
+    {
+      "identifier": "upload-bom",
+      "name": "Upload BOM to InvenTree",
+      "description": "Upload this board's bill of materials to an InvenTree assembly.",
+      "show-button": true,
+      "scopes": ["pcb"],
+      "entrypoint": "bom_action.py",
+      "icons-light": ["icons/upload-bom-light-24.png", "icons/upload-bom-light-48.png"],
+      "icons-dark": ["icons/upload-bom-dark-24.png", "icons/upload-bom-dark-48.png"]
+    }
+  ]
+}

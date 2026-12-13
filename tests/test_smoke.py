@@ -13,7 +13,7 @@ def test_package_imports():
     import inventree_bom
     import inventree_bom.ui.app
 
-    assert inventree_bom.__version__ == "0.1.0"
+    assert inventree_bom.__version__ == "0.2.0"
     assert callable(inventree_bom.ui.app.plugin_main)
 
 

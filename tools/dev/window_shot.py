@@ -6,6 +6,12 @@ States: settings, first-run, search, empty-target, diff, problems, changes, skip
 included, context-menu, ignore-menu, ignored, tooltip, tooltip-enabled, unsaved, link, confirm, report, error,
 help (``--states all`` runs them all). ``tooltip*`` and the menus are screen grabs (a tooltip and a popup
 menu are windows of their own; the real mouse pointer is moved onto the button).
+PRIVACY RULE: a screenshot may only ever contain this plugin's own windows. Normal states use PrintWindow (the
+window's own pixels). The screen-grab states (popups, tooltips) run inside ``ScreenGuard``: a neutral
+backdrop frame of this process behind the window covers the grab area, both are made topmost,
+``shot_privacy.verify_private`` samples the area with WindowFromPoint and aborts (no file written) if any
+point belongs to another process, and the picture is cropped to the plugin window plus its own popups.
+Never add a bare ``ImageGrab.grab`` call.
 ``--dark``: the system's dark appearance. ``help`` needs no server:
 it saves the help window in both modes (modern browser view and the classic wx.html fallback)
 and both themes as help-<mode>-<theme>.png.
@@ -42,6 +48,7 @@ enable_dpi_awareness()
 import keyring  # noqa: E402
 import keyring.backend  # noqa: E402
 import keyring.errors  # noqa: E402
+import shot_privacy  # noqa: E402  (tools/dev, next to this script)
 import wx  # noqa: E402
 
 from inventree_bom import settings as st  # noqa: E402
@@ -213,6 +220,59 @@ def capture(win: wx.Window, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     _print_window(win.GetHandle(), rect.width, rect.height).save(path)
     print("saved", path)
+
+
+class ScreenGuard:
+    """Context for a screen grab that can only show this process's windows (see the module docstring).
+
+    Entering puts a neutral backdrop frame behind ``frame``, covering the window plus ``right`` / ``below``
+    pixels, and makes both topmost; ``grab`` verifies the area and saves the cropped picture; leaving restores
+    the window's stacking and removes the backdrop.
+    """
+
+    def __init__(self, frame: wx.Window, right: int = 0, below: int = 0) -> None:
+        """Remember the window and how far beyond it a popup or tooltip may reach."""
+        self.frame, self.right, self.below = frame, right, below
+        self.backdrop: wx.Frame | None = None
+        self.extent: shot_privacy.Rect = (0, 0, 0, 0)
+
+    def __enter__(self) -> ScreenGuard:
+        """Show the backdrop behind the window and raise both to the top."""
+        r = self.frame.GetScreenRect()
+        self.extent = (r.x, r.y, r.x + r.width + self.right, r.y + r.height + self.below)
+        style = wx.FRAME_NO_TASKBAR | wx.BORDER_NONE | wx.STAY_ON_TOP
+        self.backdrop = wx.Frame(None, style=style)
+        self.backdrop.SetBackgroundColour(wx.Colour(200, 200, 200))
+        self.backdrop.SetSize(wx.Rect(r.x, r.y, self.extent[2] - r.x, self.extent[3] - r.y))
+        self.backdrop.ShowWithoutActivating()
+        pump(0.2)
+        shot_privacy.set_topmost(self.backdrop.GetHandle(), True)
+        shot_privacy.set_topmost(self.frame.GetHandle(), True)  # last: above the backdrop
+        pump(0.3)
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        """Restore the window's stacking and destroy the backdrop."""
+        shot_privacy.set_topmost(self.frame.GetHandle(), False)
+        if self.backdrop is not None:
+            self.backdrop.Destroy()
+            self.backdrop = None
+        pump(0.1)
+
+    def grab(self, path: Path) -> None:
+        """Verify, crop and save the screen picture; raise ``PrivacyError`` (writing nothing) if unsafe."""
+        pump(0.1)
+        r = self.frame.GetScreenRect()
+        main = (r.x, r.y, r.x + r.width, r.y + r.height)
+        own = shot_privacy.own_visible_windows(exclude=[self.backdrop.GetHandle()] if self.backdrop else [])
+        crop = shot_privacy.crop_rect(main, own, self.extent)
+        n = shot_privacy.verify_private(crop, shot_privacy.pid_at_point)
+        from PIL import ImageGrab
+
+        img = ImageGrab.grab(bbox=crop)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        img.save(path)
+        print("saved", path, f"(crop {crop}, {n} points checked, all this process)")
 
 
 class Session:
@@ -402,31 +462,12 @@ def state_included(s: Session) -> None:
 
 def state_context_menu(s: Session) -> None:
     """The right-click menu on a Removed line that an excluded part explains (a screen grab: a popup)."""
-    from PIL import ImageGrab
-
     f = s.open(target=22)
     f._set_filter(vm.FilterMode.CHANGES)
     pump(0.4)
     _select_row(f, lambda r: r.status.name == "REMOVED" and bool(r.include_refs))
     pump(0.3)
-
-    def grab() -> None:
-        """Photograph the screen with the menu open, then close the menu with Escape."""
-        rect = f.GetScreenRect()
-        img = ImageGrab.grab(bbox=(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height))
-        path = s.out / "context-menu.png"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        img.save(path)
-        print("saved", path)
-        user32 = ctypes.windll.user32
-        user32.keybd_event(0x1B, 0, 0, 0)
-        user32.keybd_event(0x1B, 0, 2, 0)
-
-    wx.CallLater(900, grab)
-    f.list.SetFocus()
-    ev = wx.ContextMenuEvent(wx.wxEVT_CONTEXT_MENU, f.list.GetId(), wx.DefaultPosition)
-    f.list.GetEventHandler().ProcessEvent(ev)
-    pump(0.3)
+    _popup_grab(s, f, "context-menu")
 
 
 def board_with_jumper() -> list[dict]:
@@ -446,16 +487,9 @@ def board_with_jumper() -> list[dict]:
     return parts
 
 
-def grab_screen(f: MainFrame, name: str, s: Session, below: int = 90) -> None:
-    """Photograph the screen over the window (and ``below`` pixels under it) as ``name.png``."""
-    from PIL import ImageGrab
-
-    rect = f.GetScreenRect()
-    img = ImageGrab.grab(bbox=(rect.x, rect.y, rect.x + rect.width + 500, rect.y + rect.height + below))
-    path = s.out / f"{name}.png"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    img.save(path)
-    print("saved", path)
+def grab_screen(guard: ScreenGuard, name: str, s: Session) -> None:
+    """Photograph the guarded screen area (window plus its tooltip) as ``name.png``."""
+    guard.grab(s.out / f"{name}.png")
 
 
 def hover(f: MainFrame, widget: wx.Window) -> None:
@@ -481,8 +515,9 @@ def state_tooltip(s: Session) -> None:
         pump(until=lambda: f.idle and not f.loading and f.diff is not None and not f.diff.has_changes)
         pump(0.6)
         assert not f.primary.IsEnabled()
-        hover(f, f.primary)
-        grab_screen(f, "tooltip-disabled", s)
+        with ScreenGuard(f, right=500, below=90) as guard:
+            hover(f, f.primary)
+            grab_screen(guard, "tooltip-disabled", s)
     finally:
         s.close()
         drop_scratch(client, pk)
@@ -492,31 +527,36 @@ def state_tooltip_enabled(s: Session) -> None:
     """The Overwrite button on, on the demo assembly: hover says what it will do."""
     f = s.open(target=22)
     assert f.primary.IsEnabled()
-    hover(f, f.primary)
-    grab_screen(f, "tooltip-enabled", s)
+    with ScreenGuard(f, right=500, below=90) as guard:
+        hover(f, f.primary)
+        grab_screen(guard, "tooltip-enabled", s)
 
 
 def _popup_grab(s: Session, f: MainFrame, name: str) -> None:
-    """Open the context menu of the selected row, photograph the screen with it open, close it with Escape."""
-    from PIL import ImageGrab
+    """Open the context menu of the selected row, photograph the guarded area, close it again."""
+    result: dict = {}
+    with ScreenGuard(f, right=500, below=300) as guard:
 
-    def grab() -> None:
-        """Photograph the screen with the menu open, then close the menu."""
-        rect = f.GetScreenRect()
-        img = ImageGrab.grab(bbox=(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height))
-        path = s.out / f"{name}.png"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        img.save(path)
-        print("saved", path)
-        user32 = ctypes.windll.user32
-        user32.keybd_event(0x1B, 0, 0, 0)
-        user32.keybd_event(0x1B, 0, 2, 0)
+        def grab() -> None:
+            """Photograph the area with the menu open, then close the menu (also when the grab is refused)."""
+            try:
+                guard.grab(s.out / f"{name}.png")
+            except Exception as exc:  # noqa: BLE001 - re-raised after the menu is closed
+                result["error"] = exc
+            finally:
+                result["done"] = True
+                user32 = ctypes.windll.user32
+                user32.keybd_event(0x1B, 0, 0, 0)
+                user32.keybd_event(0x1B, 0, 2, 0)
 
-    wx.CallLater(900, grab)
-    f.list.SetFocus()
-    ev = wx.ContextMenuEvent(wx.wxEVT_CONTEXT_MENU, f.list.GetId(), wx.DefaultPosition)
-    f.list.GetEventHandler().ProcessEvent(ev)
-    pump(0.3)
+        wx.CallLater(900, grab)
+        f.list.SetFocus()
+        ev = wx.ContextMenuEvent(wx.wxEVT_CONTEXT_MENU, f.list.GetId(), wx.DefaultPosition)
+        f.list.GetEventHandler().ProcessEvent(ev)
+        pump(until=lambda: result.get("done", False), timeout=10)
+        pump(0.3)
+    if "error" in result:
+        raise result["error"]
 
 
 def state_ignore_menu(s: Session) -> None:
